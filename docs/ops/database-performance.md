@@ -150,6 +150,52 @@ L'item « Auto-cleanup cron » du todo prévoyait de supprimer les jobs `queued`
 
 À noter : `.next/standalone/.telemetry-captured` contient **les mêmes 672 fichiers** (17 Go), figés au 2026-07-04 — un doublon probablement laissé par un ancien build. Récupérable, mais à décider explicitement.
 
+### 3.5 Files des workers sur `CronExecution` : index `(action, status, startedAt)` (2026-11-26)
+
+**Symptôme** (rapport du serveur, 2026-11-26) : MariaDB à la moitié d'un cœur en moyenne depuis son démarrage, lectures
+disque continues, 2,37 Go de RSS. Le rapport attribuait la charge à la purge de géolocalisation. Vérification faite en
+lecture seule (liste des requêtes, `EXPLAIN`, `SHOW GLOBAL STATUS`), elle venait d'ailleurs :
+
+| Mesure (production, 2026-11-26) | Valeur |
+|---|---|
+| Lectures InnoDB servies par le disque | **16,8 %** (5,67 G sur 33,6 G en 11 jours) — 2,5 % le 2026-09-15 |
+| Requête la plus présente (12 captures en 30 s) | prise de tâche d'une file : 15 fois, parfois deux en même temps |
+| Son plan | `type=ALL`, 195 405 lignes, `Using filesort` |
+| Sa durée | **2,1 s, pour une file vide** |
+| `CronExecution` | 249 Mo de données (plus que le buffer pool de 128 Mo), historique depuis le 2026-05-24, jamais purgé |
+
+**Cause.** Les trois files des workers (`resync-queue.ts`, `live-sync-queue.ts`, `aggregate-recalc-queue.ts`) cherchent
+leur prochaine tâche par `action = ? AND status = 'queued' ORDER BY startedAt`, sans `clanId`. Les deux index de la
+table commencent par `clanId` : chaque recherche relisait toute la table et la triait. Le worker de télémétrie interroge
+deux files toutes les 2 s quand il est inactif (`TELEMETRY_RESYNC_WORKER_POLL_MS`), celui des agrégats une toutes les
+3 s, et les statistiques des files (8 `COUNT` à 0,4 s) tournent toutes les 30 s : MariaDB parcourait cette table presque
+sans arrêt, et chassait au passage tout le reste du buffer pool.
+
+La purge de géolocalisation n'était qu'occasionnelle : interrupteur de conservation fermé (clé absente), dernière purge
+manuelle le 2026-11-25 de 20:05 à 20:08 (854 matchs, suivie de son recomptage), comptage de 06:00 à 144 s. Elle a été
+corrigée à part (§4.4, curseur et bail).
+
+**Correction** : index `CronExecution_action_status_startedAt_idx (action, status, startedAt)`, migration
+`20261126120000_add_cron_execution_queue_index` — `ALGORITHM=INPLACE, LOCK=NONE` (construction en ligne, ~15 Mo, aucune
+reconstruction), attente de verrou bornée à 60 s (`lock_wait_timeout` vaut 86 400 s sur le serveur : sans borne, un
+`ALTER` en attente mettrait en file toutes les requêtes suivantes sur la table). **Aucun changement de code** : les
+requêtes existantes prennent l'index d'elles-mêmes, dès la migration appliquée. Contrôle :
+`src/lib/pubg-telemetry/cron-execution-queue-index.test.ts` (index dans le schéma, migration en ligne, forme de la
+requête de prise de tâche).
+
+**Si la migration échoue** (verrou non obtenu en 60 s) : rien n'a changé en base, `deploy.sh` s'arrête avant le build et
+l'ancien site continue de tourner. En `smk` : `npx prisma migrate resolve --rolled-back
+20261126120000_add_cron_execution_queue_index`, puis relancer le déploiement.
+
+**À vérifier après déploiement** (lecture seule) : `EXPLAIN` de la prise de tâche (`ref` ou `range` sur le nouvel index,
+plus de `filesort`), durée de l'ordre de la milliseconde, et rythme de `Innodb_buffer_pool_reads` comparé au relevé du
+2026-11-26 : 5 665 338 597 lectures pour 948 601 s de fonctionnement, ~5 970 par seconde en moyenne.
+
+**Écarté** : réduire le pool de connexions Prisma (`connection_limit`) — 37 connexions ouvertes sur 151, pic à 49 ; une
+connexion inoccupée ne coûte rien, et un pool réduit exposerait le web à des attentes. Purger l'historique de
+`CronExecution` (lu par les tableaux de bord et la santé de la synchro) reste une décision à part, à prendre seulement si
+la table pèse encore une fois l'index en place.
+
 ---
 
 ## 4. Recommandations en attente de décision
@@ -180,6 +226,12 @@ SET GLOBAL innodb_buffer_pool_size = 4 * 1024 * 1024 * 1024;  -- exemple : 4 Go
 Conséquence : dans le pire cas (les deux workers proches de leur plafond de tas), la VM est déjà saturée **sans** agrandir le buffer pool.
 
 **Plan retenu — après le rapport du 2026-09-22** (le redémarrage remet à zéro `INDEX_STATISTICS`) : en un seul redémarrage nocturne, `key_buffer_size = 16M`, `aria_pagecache_buffer_size = 32M`, `MALLOC_ARENA_MAX=2` dans un drop-in systemd de `mariadb.service` contre la fragmentation, `innodb_buffer_pool_size = 1G`, et les réglages de mesure (`slow_query_log`, `long_query_time`, `log_output`, `userstat`) écrits dans `50-server.cnf` pour survivre au redémarrage. Relever avant le `memory.peak` cgroup des quatre services du site.
+
+**État au 2026-11-26 : plan non appliqué** (`SHOW GLOBAL VARIABLES`) — `innodb_buffer_pool_size`, `key_buffer_size` et
+`aria_pagecache_buffer_size` à 128 Mio, `slow_query_log` OFF, `long_query_time` 10 s ; MariaDB 10.11.14. Le plan reste
+valable, mais l'urgence baisse avec l'index du §3.5, qui retire le parcours continu de `CronExecution`. Sans redémarrage :
+`innodb_buffer_pool_size`, `key_buffer_size` et le journal lent se changent par `SET GLOBAL` (à reporter dans
+`50-server.cnf`) ; `aria_pagecache_buffer_size` et `MALLOC_ARENA_MAX` attendent un redémarrage, qui touche aussi Dolibarr.
 
 **Pics cgroup relevés le 2026-09-15** (`memory.peak`, depuis le dernier démarrage de chaque unité) :
 
@@ -280,6 +332,15 @@ Préalables, à lire dans le rapport de `scripts/db-server-diagnostic.sh` avant 
     (`src/lib/telemetry-geo-purge.ts`), par lots de 250 et jusqu'à épuisement — **seulement si l'interrupteur est
     ouvert**. La purge manuelle de `/settings/database` reste pour aller plus loin ; elle ne touche jamais les matchs
     protégés.
+  - **Lots par curseur et un seul parcours à la fois** (2026-11-26) : les deux purges avancent par curseur sur la clé
+    primaire (`t.id > dernier id`, `ORDER BY t.id`, `STRAIGHT_JOIN`) et lisent chaque ligne une fois — sans curseur,
+    chaque lot reprenait la table du début (plan vérifié par `EXPLAIN` : `SquadMatch` parcouru en entier à chaque lot).
+    Le comptage tient un bail dans `AppConfig` (`telemetry_geo_count_lease`, repris après 20 min) : cron de 06:00,
+    bouton « Recompter », fin de purge et `scripts/refresh-geo-purge-counts.ts` ne comptent jamais ensemble, d'un process
+    à l'autre. Comptage et conservation s'effacent devant une purge manuelle en cours (elle recompte à sa fin) ;
+    `db_maintenance` et le comptage ont en plus leur garde de process.
+  - **Au 2026-11-26** : interrupteur toujours fermé ; 36 937 matchs portent une géolocalisation sur 56 053, dont
+    **16 910** au-delà de 30 jours (protégés exclus) — le volume de la première nuit après l'ouverture.
   - **Interrupteur — fermé par défaut** (décision du 2026-10-27) : « Conservation automatique » en tête de la section
     « Purger les tracés GPS » de `/settings/database` (SuperUser), clé `AppConfig.telemetry_geo_retention_enabled` ;
     seule la valeur `true` l'ouvre. Ouvrir demande une confirmation qui annonce le volume de la première nuit
@@ -382,7 +443,9 @@ interruptibles (`scripts/backfill-geo-compression.ts`).
 | Parcours complet de la table | **247 s** | **22,4 s** |
 | `DATA_FREE` | 1,57 Go | 4,40 Go |
 
-Le comptage de la purge coûtait 247 s *parce qu'il lisait les blobs* : il tient désormais en 22 s. `DATA_FREE`
+Le comptage de la purge coûtait 247 s *parce qu'il lisait les blobs* : il tient désormais en 22 s. Il lit toujours
+chaque blob de géolocalisation encore présent : remonté à **144 s** le 2026-11-26 (36 937 matchs avec géoloc,
+interrupteur de conservation fermé depuis le 2026-10-27). `DATA_FREE`
 sous-estime l'espace réellement réutilisable — InnoDB n'y compte que les extents entièrement libérés, alors que
 ~10 Go de pages de blob ont été rendues au segment.
 
@@ -395,6 +458,7 @@ sous-estime l'espace réellement réutilisable — InnoDB n'y compte que les ext
 | 2026-09-22 (J+7, couvre le lundi 21) | `npx tsx scripts/db-health.ts report --days=7` ; consigner les résultats ici ; décider des index |
 | Au déploiement | vérifier dans les logs `[Cron] DB maintenance — orphaned runs finalized` et la durée des passages de résolution (`/settings/players/resolution`) |
 | Après analyse | `npx tsx scripts/db-health.ts disable --yes` (ou conserver le journal lent à 2 s si son coût est négligeable) |
+| Après le déploiement de l'index du §3.5 | `EXPLAIN` de la prise de tâche des files, rythme de `Innodb_buffer_pool_reads` comparé au relevé du 2026-11-26 ; journal du cron : `Comptage purge géoloc` toujours publié à 06:00 |
 
 ## Voir aussi
 

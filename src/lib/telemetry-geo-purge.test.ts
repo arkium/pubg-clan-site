@@ -1,29 +1,50 @@
+import { Prisma } from '@prisma/client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Prisma neutralisé : seules les requêtes brutes de la purge de conservation et son interrupteur sont simulés.
-const mocks = vi.hoisted(() => ({ queryRaw: vi.fn(), executeRaw: vi.fn(), configFindUnique: vi.fn(), configUpsert: vi.fn() }))
+// Prisma neutralisé : seules les requêtes brutes de la purge et `AppConfig` (interrupteur, état, bail) sont simulés.
+const mocks = vi.hoisted(() => ({
+  queryRaw: vi.fn(),
+  executeRaw: vi.fn(),
+  configFindUnique: vi.fn(),
+  configUpsert: vi.fn(),
+  configCreate: vi.fn(),
+  configDeleteMany: vi.fn(),
+}))
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     $queryRaw: mocks.queryRaw,
     $executeRaw: mocks.executeRaw,
-    appConfig: { findUnique: mocks.configFindUnique, upsert: mocks.configUpsert },
+    appConfig: {
+      findUnique: mocks.configFindUnique,
+      upsert: mocks.configUpsert,
+      create: mocks.configCreate,
+      deleteMany: mocks.configDeleteMany,
+    },
   },
 }))
 
 import { GEO_PROTECTED_RETENTION_DAYS, GEO_RETENTION_DAYS } from '@/lib/geo-retention'
 import {
+  GEO_COUNT_LEASE_KEY,
+  GEO_COUNT_LEASE_STALE_MS,
   GEO_PURGE_BATCH_SIZE,
+  GEO_PURGE_COUNTS_KEY,
   GEO_PURGE_NOTICE_TTL_MS,
+  GEO_PURGE_RUN_KEY,
   GEO_PURGE_RUN_STALE_MS,
   GEO_RETENTION_ENABLED_KEY,
   applyGeoRetention,
+  isCountLeaseStale,
+  isGeoCountRunning,
   isNoticeExpired,
   isRunStale,
   parseSelection,
   purgeExpiredGeolocation,
+  refreshGeoPurgeCounts,
   resolveCutoff,
   resolveRetentionCutoffs,
   retentionTargetOf,
+  startGeoPurgeRun,
   writeGeoRetentionEnabled,
   type GeoPurgeCounts,
   type GeoPurgeRunState,
@@ -34,7 +55,58 @@ beforeEach(() => {
   mocks.executeRaw.mockReset()
   mocks.configFindUnique.mockReset()
   mocks.configUpsert.mockReset()
+  mocks.configCreate.mockReset()
+  mocks.configDeleteMany.mockReset()
 })
+
+/** `AppConfig` en mémoire : clé unique (P2002 au doublon, comme MariaDB), `deleteMany` conditionné à la valeur. */
+function useConfigStore(initial: Record<string, string> = {}) {
+  const store = new Map(Object.entries(initial))
+  mocks.configFindUnique.mockImplementation(async ({ where }: { where: { key: string } }) =>
+    store.has(where.key) ? { key: where.key, value: store.get(where.key) } : null
+  )
+  mocks.configUpsert.mockImplementation(async ({ where, update }: { where: { key: string }; update: { value: string } }) => {
+    store.set(where.key, update.value)
+    return {}
+  })
+  mocks.configCreate.mockImplementation(async ({ data }: { data: { key: string; value: string } }) => {
+    if (store.has(data.key)) {
+      throw new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test' })
+    }
+    store.set(data.key, data.value)
+    return data
+  })
+  mocks.configDeleteMany.mockImplementation(async ({ where }: { where: { key: string; value?: string } }) => {
+    if (!store.has(where.key) || (where.value !== undefined && store.get(where.key) !== where.value)) return { count: 0 }
+    store.delete(where.key)
+    return { count: 1 }
+  })
+  return store
+}
+
+/** Texte d'une requête brute (`prisma.$queryRaw\`…\``), valeurs interpolées remplacées par `?`. */
+const sqlOf = (call: unknown[]) => (call[0] as TemplateStringsArray).join('?')
+const isSelection = (call: unknown[]) => sqlOf(call).includes('STRAIGHT_JOIN')
+
+/** Réponses des deux requêtes du comptage ; toute autre requête fait échouer le test. */
+function countResponse(strings: TemplateStringsArray) {
+  const sql = strings.join('?')
+  if (sql.includes('AS withGeo')) return [{ withGeo: BigInt(10), protectedAll: BigInt(2) }]
+  if (sql.includes('AS total')) return [{ total: BigInt(20) }]
+  throw new Error(`requête inattendue : ${sql}`)
+}
+
+const lease = (holder: string, startedAt: Date) => JSON.stringify({ holder, startedAt: startedAt.toISOString() })
+const runningPurge = (updatedAt: Date): string =>
+  JSON.stringify({
+    status: 'running',
+    olderThanDays: 60,
+    cutoff: '2026-09-26T00:00:00.000Z',
+    target: 854,
+    purged: 250,
+    startedAt: updatedAt.toISOString(),
+    updatedAt: updatedAt.toISOString(),
+  } satisfies GeoPurgeRunState)
 
 describe('resolveCutoff', () => {
   it('cale la borne sur minuit : la journée en cours n’est jamais purgée', () => {
@@ -184,6 +256,140 @@ describe('conservation de la géolocalisation', () => {
     mocks.queryRaw.mockResolvedValueOnce([])
 
     expect(await purgeExpiredGeolocation(new Date(), { pauseMs: 0 })).toBe(0)
+    expect(mocks.executeRaw).not.toHaveBeenCalled()
+  })
+})
+
+describe('curseur des lots (2026-11-26) : une purge lit chaque ligne une fois', () => {
+  const ids = (count: number, from = 0) => Array.from({ length: count }, (_, index) => ({ id: `t${from + index}` }))
+
+  it('la conservation reprend chaque lot après le dernier id du précédent, dans l’ordre de la clé primaire', async () => {
+    mocks.queryRaw.mockResolvedValueOnce(ids(GEO_PURGE_BATCH_SIZE)).mockResolvedValueOnce(ids(3, GEO_PURGE_BATCH_SIZE))
+    mocks.executeRaw.mockResolvedValue(0)
+
+    expect(await purgeExpiredGeolocation(new Date(2026, 10, 26, 1, 15), { pauseMs: 0 })).toBe(GEO_PURGE_BATCH_SIZE + 3)
+
+    const [first, second] = mocks.queryRaw.mock.calls
+    // Plan figé (EXPLAIN du 2026-11-26) : SquadMatchTelemetry par sa clé primaire depuis le curseur, sans tri.
+    expect(sqlOf(first)).toMatch(/SELECT STRAIGHT_JOIN t\.id[\s\S]*WHERE t\.id > \? AND[\s\S]*ORDER BY t\.id\s+LIMIT \?/)
+    expect(first.slice(1)).toContain('')
+    expect(second.slice(1)).toContain(`t${GEO_PURGE_BATCH_SIZE - 1}`)
+  })
+
+  it('la purge manuelle avance aussi par curseur, puis recompte une seule fois à sa fin', async () => {
+    const store = useConfigStore()
+    const batches = [ids(GEO_PURGE_BATCH_SIZE), ids(4, GEO_PURGE_BATCH_SIZE)]
+    mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) =>
+      strings.join('?').includes('STRAIGHT_JOIN') ? batches.shift() ?? [] : countResponse(strings)
+    )
+    mocks.executeRaw.mockResolvedValue(0)
+
+    const started = await startGeoPurgeRun(60, GEO_PURGE_BATCH_SIZE + 4)
+    expect(started.started).toBe(true)
+
+    await vi.waitFor(
+      () => {
+        expect(store.has(GEO_PURGE_COUNTS_KEY)).toBe(true)
+        expect(store.has(GEO_COUNT_LEASE_KEY)).toBe(false)
+      },
+      { timeout: 3000 }
+    )
+
+    const selections = mocks.queryRaw.mock.calls.filter(isSelection)
+    expect(selections).toHaveLength(2)
+    expect(selections[0].slice(1)).toContain('')
+    expect(selections[1].slice(1)).toContain(`t${GEO_PURGE_BATCH_SIZE - 1}`)
+    expect(mocks.executeRaw).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(store.get(GEO_PURGE_RUN_KEY)!)).toMatchObject({ status: 'done', purged: GEO_PURGE_BATCH_SIZE + 4 })
+    // Le recomptage de fin de purge : un seul parcours de comptage (deux requêtes : géoloc, puis total).
+    expect(mocks.queryRaw.mock.calls.filter((call) => !isSelection(call))).toHaveLength(2)
+  })
+})
+
+describe('un seul parcours de la table à la fois (2026-11-26)', () => {
+  const now = new Date('2026-11-26T05:00:00.000Z')
+  const minutesBefore = (minutes: number) => new Date(now.getTime() - minutes * 60_000)
+
+  it('le comptage s’efface devant une purge manuelle en cours, qui recompte à sa fin', async () => {
+    useConfigStore({ [GEO_PURGE_RUN_KEY]: runningPurge(minutesBefore(1)) })
+
+    expect(await refreshGeoPurgeCounts('cron', now)).toEqual({ status: 'skipped', reason: 'purge_running' })
+    expect(mocks.queryRaw).not.toHaveBeenCalled()
+    expect(mocks.configCreate).not.toHaveBeenCalled()
+  })
+
+  it('une purge orpheline (battement de cœur arrêté) ne bloque pas le comptage', async () => {
+    const store = useConfigStore({ [GEO_PURGE_RUN_KEY]: runningPurge(new Date(now.getTime() - GEO_PURGE_RUN_STALE_MS - 1000)) })
+    mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) => countResponse(strings))
+
+    const result = await refreshGeoPurgeCounts('cron', now)
+    expect(result.status).toBe('done')
+    expect(store.has(GEO_PURGE_COUNTS_KEY)).toBe(true)
+  })
+
+  it('un second comptage s’efface devant le bail d’un autre process, sans y toucher', async () => {
+    const held = lease('cron', minutesBefore(2))
+    const store = useConfigStore({ [GEO_COUNT_LEASE_KEY]: held })
+
+    expect(await refreshGeoPurgeCounts('manual', now)).toEqual({ status: 'skipped', reason: 'count_running' })
+    expect(mocks.queryRaw).not.toHaveBeenCalled()
+    expect(store.get(GEO_COUNT_LEASE_KEY)).toBe(held)
+  })
+
+  it('tient le bail pendant le comptage, publie, puis le rend', async () => {
+    const store = useConfigStore()
+    const holders: unknown[] = []
+    mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      holders.push(JSON.parse(store.get(GEO_COUNT_LEASE_KEY) ?? 'null')?.holder)
+      return countResponse(strings)
+    })
+
+    const result = await refreshGeoPurgeCounts('cron', now)
+
+    expect(result.status).toBe('done')
+    expect(holders).toEqual(['cron', 'cron'])
+    expect(JSON.parse(store.get(GEO_PURGE_COUNTS_KEY)!)).toMatchObject({ totalWithGeo: 10, totalRows: 20 })
+    expect(store.has(GEO_COUNT_LEASE_KEY)).toBe(false)
+  })
+
+  it('reprend le bail d’un process tué en plein comptage', async () => {
+    const store = useConfigStore({ [GEO_COUNT_LEASE_KEY]: lease('after_purge', new Date(now.getTime() - GEO_COUNT_LEASE_STALE_MS - 1000)) })
+    mocks.queryRaw.mockImplementation(async (strings: TemplateStringsArray) => countResponse(strings))
+
+    expect((await refreshGeoPurgeCounts('cron', now)).status).toBe('done')
+    expect(store.has(GEO_COUNT_LEASE_KEY)).toBe(false)
+  })
+
+  it('rend le bail même quand le comptage échoue', async () => {
+    const store = useConfigStore()
+    mocks.queryRaw.mockRejectedValue(new Error('Lost connection to MySQL server'))
+
+    await expect(refreshGeoPurgeCounts('manual', now)).rejects.toThrow('Lost connection')
+    expect(store.has(GEO_COUNT_LEASE_KEY)).toBe(false)
+    expect(store.has(GEO_PURGE_COUNTS_KEY)).toBe(false)
+  })
+
+  it('un bail illisible ou trop vieux ne protège plus rien', () => {
+    expect(isCountLeaseStale(lease('cron', minutesBefore(2)), now)).toBe(false)
+    expect(isCountLeaseStale(lease('cron', new Date(now.getTime() - GEO_COUNT_LEASE_STALE_MS - 1)), now)).toBe(true)
+    expect(isCountLeaseStale('pas du JSON', now)).toBe(true)
+    expect(isCountLeaseStale('{}', now)).toBe(true)
+    expect(isCountLeaseStale(null, now)).toBe(true)
+  })
+
+  it('isGeoCountRunning suit le bail : la page affiche aussi le comptage du cron', async () => {
+    useConfigStore({ [GEO_COUNT_LEASE_KEY]: lease('cron', minutesBefore(1)) })
+    expect(await isGeoCountRunning(now)).toBe(true)
+
+    useConfigStore()
+    expect(await isGeoCountRunning(now)).toBe(false)
+  })
+
+  it('la conservation attend la nuit suivante quand une purge manuelle tourne', async () => {
+    useConfigStore({ [GEO_RETENTION_ENABLED_KEY]: 'true', [GEO_PURGE_RUN_KEY]: runningPurge(minutesBefore(1)) })
+
+    expect(await applyGeoRetention(now, { pauseMs: 0 })).toEqual({ enabled: true, skipped: 'manual_purge_running' })
+    expect(mocks.queryRaw).not.toHaveBeenCalled()
     expect(mocks.executeRaw).not.toHaveBeenCalled()
   })
 })

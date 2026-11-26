@@ -20,6 +20,16 @@ import { prisma } from '@/lib/prisma'
  * 3. **La purge s'exécute côté serveur.** Elle était pilotée par le navigateur (une requête par
  *    lot) : quitter la page l'interrompait. L'état vit maintenant en base, la page ne fait que
  *    le lire — on peut fermer l'onglet sans rien casser.
+ *
+ * Et deux règles ajoutées le 2026-11-26 (docs/ops/database-performance.md §4.4), le comptage étant remonté à 144 s :
+ *
+ * 4. **Un lot reprend où le précédent s'est arrêté.** Les sélections avancent par curseur sur la clé primaire
+ *    (`t.id > dernier id`, `ORDER BY t.id`, `STRAIGHT_JOIN` pour figer le plan) : une purge lit chaque ligne une fois.
+ *    Sans curseur, chaque lot reparcourait la table depuis le début et relisait les blobs des matchs récents ou
+ *    protégés déjà écartés.
+ * 5. **Jamais deux parcours à la fois.** Le comptage tient un bail en base (`GEO_COUNT_LEASE_KEY`) : le cron (process
+ *    cron), le bouton « Recompter » et la fin d'une purge (process web) ne comptent jamais ensemble. Comptage et purge
+ *    de conservation s'effacent devant une purge manuelle en cours, qui recompte à sa fin.
  */
 
 /** Seuils proposés par l'interface, en jours. `'all'` purge sans condition d'ancienneté. */
@@ -29,6 +39,14 @@ export type GeoPurgeSelection = GeoPurgeThreshold | 'all'
 
 export const GEO_PURGE_COUNTS_KEY = 'telemetry_geo_purge_counts'
 export const GEO_PURGE_RUN_KEY = 'telemetry_geo_purge_run'
+/** Bail du comptage en cours : sa présence (non périmée) interdit d'en lancer un second, quel que soit le process. */
+export const GEO_COUNT_LEASE_KEY = 'telemetry_geo_count_lease'
+
+/**
+ * Au-delà, un bail est celui d'un process tué en plein comptage, et un nouveau comptage le reprend. Le comptage dure
+ * 144 s (mesuré le 2026-11-26) : la marge couvre largement sa croissance.
+ */
+export const GEO_COUNT_LEASE_STALE_MS = 20 * 60 * 1000
 
 /** Taille d'un lot : ~7 s de sélection et ~11 s d'écriture, mesurées. */
 export const GEO_PURGE_BATCH_SIZE = 250
@@ -130,8 +148,9 @@ export function parseSelection(raw: string | number | null | undefined): GeoPurg
 type CountRow = Record<string, bigint | number | null>
 
 /**
- * Compte, en UN seul parcours, ce que chaque seuil purgerait. Coûte ~247 s : réservé au cron et
- * au recomptage explicite, jamais au rendu d'une page.
+ * Compte, en UN seul parcours, ce que chaque seuil purgerait. Coûte 144 s (2026-11-26, 56 053 lignes dont 36 937 avec
+ * géoloc) : réservé au cron et au recomptage explicite, jamais au rendu d'une page. Passer par `refreshGeoPurgeCounts`,
+ * qui garantit qu'un seul comptage tourne à la fois.
  */
 export async function computeGeoPurgeCounts(now: Date = new Date()): Promise<GeoPurgeCounts> {
   const startedAt = Date.now()
@@ -208,23 +227,120 @@ export async function writeGeoPurgeCounts(counts: GeoPurgeCounts): Promise<void>
   })
 }
 
-/** Point d'entrée du cron : recompte tout et publie le résultat. */
-export async function refreshGeoPurgeCounts(now: Date = new Date()): Promise<GeoPurgeCounts> {
-  const counts = await computeGeoPurgeCounts(now)
-  await writeGeoPurgeCounts(counts)
-  return counts
+/** Qui lance le comptage : le cron de 06:00, le bouton « Recompter maintenant », ou la fin d'une purge manuelle. */
+export type GeoCountHolder = 'cron' | 'manual' | 'after_purge'
+
+export type GeoPurgeCountsRefresh =
+  | { status: 'done'; counts: GeoPurgeCounts }
+  /**
+   * `purge_running` : une purge manuelle tourne, ses chiffres seraient faux dans deux minutes et elle recompte à sa fin.
+   * `count_running` : un autre comptage tient le bail, dans ce process ou un autre.
+   */
+  | { status: 'skipped'; reason: 'purge_running' | 'count_running' }
+
+type CountLease = { holder: GeoCountHolder; startedAt: string }
+
+/** Vrai pour un bail illisible ou plus vieux que `GEO_COUNT_LEASE_STALE_MS` : il ne protège plus rien. */
+export function isCountLeaseStale(value: string | null | undefined, now: Date = new Date()): boolean {
+  try {
+    const lease = JSON.parse(value ?? '') as Partial<CountLease> | null
+    const startedAt = new Date(lease?.startedAt ?? '').getTime()
+    if (!Number.isFinite(startedAt)) return true
+    return now.getTime() - startedAt > GEO_COUNT_LEASE_STALE_MS
+  } catch {
+    return true
+  }
+}
+
+function isUniqueViolation(error: unknown) {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'
+}
+
+/** Pose le bail ; `false` s'il existe déjà. L'unicité de la clé `AppConfig` tranche une course entre deux process. */
+async function tryCreateCountLease(value: string): Promise<boolean> {
+  try {
+    await prisma.appConfig.create({ data: { key: GEO_COUNT_LEASE_KEY, value } })
+    return true
+  } catch (error) {
+    if (isUniqueViolation(error)) return false
+    throw error
+  }
+}
+
+/** Rend la valeur du bail obtenu (à rendre telle quelle à `releaseCountLease`), `null` si un comptage le tient. */
+async function acquireCountLease(holder: GeoCountHolder, now: Date): Promise<string | null> {
+  const value = JSON.stringify({ holder, startedAt: now.toISOString() } satisfies CountLease)
+  if (await tryCreateCountLease(value)) return value
+
+  const current = await prisma.appConfig.findUnique({ where: { key: GEO_COUNT_LEASE_KEY } })
+  if (current && !isCountLeaseStale(current.value, now)) return null
+  // Bail d'un process tué en plein comptage : on retire celui-là seulement (un autre a pu le reprendre entre-temps),
+  // puis on retente une fois.
+  if (current) await prisma.appConfig.deleteMany({ where: { key: GEO_COUNT_LEASE_KEY, value: current.value } })
+  return (await tryCreateCountLease(value)) ? value : null
+}
+
+/** Ne retire que son propre bail : un bail repris par un autre comptage reste en place. */
+async function releaseCountLease(value: string): Promise<void> {
+  await prisma.appConfig.deleteMany({ where: { key: GEO_COUNT_LEASE_KEY, value } })
+}
+
+/** Un comptage tourne-t-il, dans ce process ou un autre ? Lu par la page pour afficher « Comptage en cours… ». */
+export async function isGeoCountRunning(now: Date = new Date()): Promise<boolean> {
+  const row = await prisma.appConfig.findUnique({ where: { key: GEO_COUNT_LEASE_KEY } })
+  return Boolean(row) && !isCountLeaseStale(row?.value, now)
+}
+
+/** Une purge manuelle tourne-t-elle encore ? Un run orphelin (battement de cœur arrêté) ne compte pas. */
+export async function isGeoPurgeRunning(now: Date = new Date()): Promise<boolean> {
+  const run = await readGeoPurgeRun()
+  return run !== null && run.status === 'running' && !isRunStale(run, now)
+}
+
+/**
+ * Recompte tout et publie le résultat — seul point d'entrée du comptage (cron, bouton, fin de purge). Ne lance rien si
+ * une purge manuelle tourne ou si un autre comptage tient le bail : deux parcours simultanés se disputeraient les mêmes
+ * pages de blob sur un buffer pool de 128 Mo.
+ */
+export async function refreshGeoPurgeCounts(
+  holder: GeoCountHolder,
+  now: Date = new Date()
+): Promise<GeoPurgeCountsRefresh> {
+  if (await isGeoPurgeRunning(now)) return { status: 'skipped', reason: 'purge_running' }
+
+  const lease = await acquireCountLease(holder, now)
+  if (!lease) return { status: 'skipped', reason: 'count_running' }
+
+  try {
+    const counts = await computeGeoPurgeCounts(now)
+    await writeGeoPurgeCounts(counts)
+    return { status: 'done', counts }
+  } finally {
+    await releaseCountLease(lease).catch((error) => {
+      console.error('[geo-purge] bail de comptage non rendu (repris après 20 min)', error)
+    })
+  }
 }
 
 // --------------------------------------------------------------------------------------------
 // Purge — exécution côté serveur, état en base
 // --------------------------------------------------------------------------------------------
 
-export async function selectPurgeBatch(cutoff: Date | null, batchSize: number): Promise<string[]> {
+/**
+ * Prochain lot de la purge manuelle, après `afterId` (curseur : `''` pour le premier lot, puis le dernier id du lot
+ * précédent). Ids rendus dans l'ordre de la clé primaire : le dernier est le curseur suivant.
+ *
+ * `STRAIGHT_JOIN` fige le plan vérifié par EXPLAIN le 2026-11-26 : parcours de `SquadMatchTelemetry` par sa clé
+ * primaire depuis le curseur, `SquadMatch` par la sienne, sans tri. Sans curseur, MariaDB partait de `SquadMatch`
+ * (57 904 lignes) et reprenait du début à chaque lot.
+ */
+export async function selectPurgeBatch(cutoff: Date | null, batchSize: number, afterId = ''): Promise<string[]> {
   const ageCondition = cutoff ? Prisma.sql`AND ${ROW_DATE} < ${cutoff}` : Prisma.empty
   const rows = await prisma.$queryRaw<Array<{ id: string }>>`
-    SELECT t.id FROM SquadMatchTelemetry t
+    SELECT STRAIGHT_JOIN t.id FROM SquadMatchTelemetry t
     JOIN SquadMatch m ON m.id = t.squadMatchId
-    WHERE ${HAS_GEO} AND NOT ${PROTECTED} ${ageCondition}
+    WHERE t.id > ${afterId} AND ${HAS_GEO} AND NOT ${PROTECTED} ${ageCondition}
+    ORDER BY t.id
     LIMIT ${batchSize}
   `
   return rows.map((row) => row.id)
@@ -319,6 +435,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
  */
 async function runPurgeLoop(selection: GeoPurgeSelection, cutoff: Date | null, target: number, startedAt: string) {
   let purged = 0
+  // Curseur en mémoire : un run repris après un arrêt du process repart du début, ce qui ne coûte qu'un parcours.
+  let cursor = ''
   try {
     for (;;) {
       const current = await readGeoPurgeRun()
@@ -336,10 +454,11 @@ async function runPurgeLoop(selection: GeoPurgeSelection, cutoff: Date | null, t
         return
       }
 
-      const ids = await selectPurgeBatch(cutoff, GEO_PURGE_BATCH_SIZE)
+      const ids = await selectPurgeBatch(cutoff, GEO_PURGE_BATCH_SIZE, cursor)
       if (ids.length > 0) {
         await purgeBatch(ids)
         purged += ids.length
+        cursor = ids[ids.length - 1]
       }
 
       const done = ids.length < GEO_PURGE_BATCH_SIZE
@@ -374,10 +493,15 @@ async function runPurgeLoop(selection: GeoPurgeSelection, cutoff: Date | null, t
       error: error instanceof Error ? error.message : 'Erreur inconnue',
     }).catch(() => {})
   } finally {
-    // Le comptage publié ne vaut plus rien après une purge : on le recalcule en arrière-plan.
-    refreshGeoPurgeCounts().catch((error) => {
-      console.error('[geo-purge] recomptage après purge impossible', error)
-    })
+    // Le comptage publié ne vaut plus rien après une purge : on le recalcule en arrière-plan (sauf si un comptage
+    // tourne déjà, auquel cas le bail le dit et celui-ci s'efface).
+    refreshGeoPurgeCounts('after_purge')
+      .then((result) => {
+        if (result.status === 'skipped') console.info(`[geo-purge] recomptage après purge ignoré : ${result.reason}`)
+      })
+      .catch((error) => {
+        console.error('[geo-purge] recomptage après purge impossible', error)
+      })
   }
 }
 
@@ -467,12 +591,18 @@ export function resolveRetentionCutoffs(now: Date = new Date()): GeoRetentionCut
   }
 }
 
-export async function selectRetentionBatch(cutoffs: GeoRetentionCutoffs, batchSize: number): Promise<string[]> {
+/** Prochain lot de la conservation après `afterId` — même curseur et même plan figé que `selectPurgeBatch`. */
+export async function selectRetentionBatch(
+  cutoffs: GeoRetentionCutoffs,
+  batchSize: number,
+  afterId = ''
+): Promise<string[]> {
   const rows = await prisma.$queryRaw<Array<{ id: string }>>`
-    SELECT t.id FROM SquadMatchTelemetry t
+    SELECT STRAIGHT_JOIN t.id FROM SquadMatchTelemetry t
     JOIN SquadMatch m ON m.id = t.squadMatchId
-    WHERE ${HAS_GEO} AND ${ROW_DATE} < ${cutoffs.standardCutoff}
+    WHERE t.id > ${afterId} AND ${HAS_GEO} AND ${ROW_DATE} < ${cutoffs.standardCutoff}
       AND (NOT ${PROTECTED} OR ${ROW_DATE} < ${cutoffs.protectedCutoff})
+    ORDER BY t.id
     LIMIT ${batchSize}
   `
   return rows.map((row) => row.id)
@@ -490,18 +620,24 @@ export async function purgeExpiredGeolocation(
   const cutoffs = resolveRetentionCutoffs(now)
   const pauseMs = options.pauseMs ?? 250
   let purged = 0
+  let cursor = ''
   for (;;) {
-    const ids = await selectRetentionBatch(cutoffs, GEO_PURGE_BATCH_SIZE)
+    const ids = await selectRetentionBatch(cutoffs, GEO_PURGE_BATCH_SIZE, cursor)
     if (ids.length > 0) {
       await purgeBatch(ids)
       purged += ids.length
+      cursor = ids[ids.length - 1]
     }
     if (ids.length < GEO_PURGE_BATCH_SIZE) return purged
     await sleep(pauseMs)
   }
 }
 
-export type GeoRetentionResult = { enabled: false } | { enabled: true; purged: number }
+export type GeoRetentionResult =
+  | { enabled: false }
+  | { enabled: true; purged: number }
+  /** Une purge manuelle tourne : elle parcourt déjà la table, la conservation attend la nuit suivante. */
+  | { enabled: true; skipped: 'manual_purge_running' }
 
 /** Point d'entrée de la maintenance de 01:15 (`runDbMaintenance`) : ne touche à rien tant que l'interrupteur est fermé. */
 export async function applyGeoRetention(
@@ -509,5 +645,6 @@ export async function applyGeoRetention(
   options: { pauseMs?: number } = {}
 ): Promise<GeoRetentionResult> {
   if (!(await readGeoRetentionEnabled())) return { enabled: false }
+  if (await isGeoPurgeRunning(now)) return { enabled: true, skipped: 'manual_purge_running' }
   return { enabled: true, purged: await purgeExpiredGeolocation(now, options) }
 }

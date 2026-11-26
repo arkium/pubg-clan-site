@@ -95,6 +95,9 @@ const globalForCron = globalThis as typeof globalThis & {
   // Pas de booleen d'execution pour le cycle de vie : son verrou est en base
   // (ClanLifecycleRun), pour tenir entre plusieurs process.
   resourceVehicleSpotsInProgress?: boolean
+  dbMaintenanceInProgress?: boolean
+  /** Garde de ce process ; entre process, le bail du comptage (`GEO_COUNT_LEASE_KEY`) prend le relais. */
+  geoPurgeCountInProgress?: boolean
   homeShowcaseWarmSecretWarned?: boolean
   /** Dernier échec journalisé du préchauffage (`null` : en ordre). */
   homeShowcaseWarmFailure?: string | null
@@ -1136,7 +1139,25 @@ export async function processChallenges() {
   }
 }
 
+/**
+ * Un passage à la fois : la purge de conservation peut durer (première nuit après l'ouverture de l'interrupteur :
+ * 16 910 matchs au comptage du 2026-11-26), et un second passage lancé à la main relirait la même table en parallèle.
+ */
 async function runDbMaintenance() {
+  if (globalForCron.dbMaintenanceInProgress) {
+    console.warn('[Cron] DB maintenance ignorée — passage précédent encore en cours')
+    return
+  }
+
+  globalForCron.dbMaintenanceInProgress = true
+  try {
+    await runDbMaintenanceSteps()
+  } finally {
+    globalForCron.dbMaintenanceInProgress = false
+  }
+}
+
+async function runDbMaintenanceSteps() {
   try {
     const result = await finalizeOrphanedRuns()
     // Les passages du cycle de vie ont leur propre table de run : ils ne sont pas
@@ -1176,9 +1197,11 @@ async function runDbMaintenance() {
   try {
     const geo = await applyGeoRetention()
     console.info(
-      geo.enabled
-        ? `[Cron] DB maintenance — geolocation purged: ${geo.purged} match(es) older than ${GEO_RETENTION_DAYS} days (${GEO_PROTECTED_RETENTION_DAYS} for Top 1 / custom)`
-        : '[Cron] DB maintenance — geolocation purge skipped: switch off (/settings/database)'
+      !geo.enabled
+        ? '[Cron] DB maintenance — geolocation purge skipped: switch off (/settings/database)'
+        : 'skipped' in geo
+          ? '[Cron] DB maintenance — geolocation purge skipped: manual purge running (/settings/database)'
+          : `[Cron] DB maintenance — geolocation purged: ${geo.purged} match(es) older than ${GEO_RETENTION_DAYS} days (${GEO_PROTECTED_RETENTION_DAYS} for Top 1 / custom)`
     )
   } catch (error) {
     console.error('[Cron] DB maintenance — geolocation purge failed', error)
@@ -1188,13 +1211,29 @@ async function runDbMaintenance() {
 /**
  * Recompte ce que la purge de géolocalisation retirerait, pour tous les seuils à la fois.
  *
- * Un parcours complet de `SquadMatchTelemetry` coûte ~247 s et lit ~22 Go (voir
+ * Un parcours complet de `SquadMatchTelemetry` coûte 144 s (2026-11-26) et lit tous les blobs de géolocalisation (voir
  * `src/lib/telemetry-geo-purge.ts`). Le faire une fois par nuit rend la page SuperUser
- * instantanée : elle ne fait plus que lire le résultat publié dans `AppConfig`.
+ * instantanée : elle ne fait plus que lire le résultat publié dans `AppConfig`. Il s'efface devant une purge manuelle
+ * en cours (elle recompte à sa fin) et devant un autre comptage (bail en base, tous process confondus).
  */
 async function runGeoPurgeCount() {
+  if (globalForCron.geoPurgeCountInProgress) {
+    console.warn('[Cron] Comptage purge géoloc ignoré — passage précédent encore en cours')
+    return
+  }
+
+  globalForCron.geoPurgeCountInProgress = true
   try {
-    const counts = await refreshGeoPurgeCounts()
+    const result = await refreshGeoPurgeCounts('cron')
+    if (result.status === 'skipped') {
+      console.info(
+        result.reason === 'purge_running'
+          ? '[Cron] Comptage purge géoloc ignoré — purge manuelle en cours, elle recomptera à sa fin'
+          : '[Cron] Comptage purge géoloc ignoré — un autre comptage est en cours'
+      )
+      return
+    }
+    const counts = result.counts
     const cible = counts.byThreshold['14']
     console.info(
       `[Cron] Comptage purge géoloc — ${counts.totalWithGeo} matchs avec tracés, ` +
@@ -1203,6 +1242,8 @@ async function runGeoPurgeCount() {
     )
   } catch (error) {
     console.error('[Cron] Comptage purge géoloc échoué', error)
+  } finally {
+    globalForCron.geoPurgeCountInProgress = false
   }
 }
 
@@ -1519,14 +1560,14 @@ const CRON_SCHEDULE_DEFINITIONS: CronScheduleSpec<CronScheduleKey>[] = [
   },
   {
     // 06:00 : apres daily_season_stats_sync (05:00) et avant l'usage de la journee. Le scan lit
-    // ~22 Go pendant ~4 min, il ne doit chevaucher aucun autre travail lourd.
+    // tous les blobs de geolocalisation (144 s le 2026-11-26), il ne doit chevaucher aucun autre travail lourd.
     key: 'telemetry_geo_purge_count',
     envVar: 'TELEMETRY_GEO_PURGE_COUNT_CRON',
     defaultExpression: '0 6 * * *',
     run: runGeoPurgeCount,
   },
   {
-    // 06:30 : apres le comptage de purge geo (06:00, ~22 s depuis la compression, ~4 min avant) et avant
+    // 06:30 : apres le comptage de purge geo (06:00, 144 s le 2026-11-26, 22 s juste apres la compression) et avant
     // l'usage de la journee. Lit les colonnes vehicules de ~17 500 telemetries (lots de 50) ; seule
     // encountered_player_clan_resolution (*/30, quelques secondes de base) tombe a la meme minute.
     key: 'resource_vehicle_spots',

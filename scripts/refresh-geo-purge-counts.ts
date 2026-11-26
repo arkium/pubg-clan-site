@@ -1,7 +1,8 @@
 /**
  * Déclenche à la main le comptage du volume purgeable des tracés GPS — ce que fait chaque nuit le
  * cron `telemetry_geo_purge_count`. Lecture seule sur les matchs ; écrit uniquement l'instantané
- * dans `AppConfig` (clé `telemetry_geo_purge_counts`).
+ * dans `AppConfig` (clé `telemetry_geo_purge_counts`) et le bail du comptage, retiré à la fin
+ * (`telemetry_geo_count_lease`). Ne démarre pas si une purge ou un autre comptage tourne.
  *
  * Compte environ 4 minutes : le parcours lit ~22 Go (voir `src/lib/telemetry-geo-purge.ts`).
  *
@@ -11,15 +12,38 @@
 import { prisma } from '../src/lib/prisma'
 import {
   computeGeoPurgeCounts,
+  isGeoCountRunning,
+  isGeoPurgeRunning,
+  refreshGeoPurgeCounts,
   selectPurgeBatch,
   resolveCutoff,
-  writeGeoPurgeCounts,
+  type GeoPurgeCounts,
 } from '../src/lib/telemetry-geo-purge'
 
 async function main() {
   const dryRun = process.argv.includes('--dry-run')
 
-  const counts = await computeGeoPurgeCounts()
+  // Jamais deux parcours de la table à la fois (bail du comptage, src/lib/telemetry-geo-purge.ts) — simulation comprise.
+  if (await isGeoPurgeRunning()) {
+    console.log('Une purge manuelle est en cours : elle recomptera à sa fin. Rien lancé.')
+    return
+  }
+  if (await isGeoCountRunning()) {
+    console.log('Un comptage est déjà en cours (cron, bouton « Recompter » ou fin de purge). Rien lancé.')
+    return
+  }
+
+  let counts: GeoPurgeCounts
+  if (dryRun) {
+    counts = await computeGeoPurgeCounts()
+  } else {
+    const result = await refreshGeoPurgeCounts('manual')
+    if (result.status === 'skipped') {
+      console.log(`Comptage ignoré (${result.reason}) : un autre parcours a démarré entre-temps.`)
+      return
+    }
+    counts = result.counts
+  }
 
   console.log(`Comptage terminé en ${(counts.durationMs / 1000).toFixed(0)}s`)
   console.log(`Lignes SquadMatchTelemetry : ${counts.totalRows.toLocaleString()}`)
@@ -40,13 +64,11 @@ async function main() {
   const echantillon = await selectPurgeBatch(resolveCutoff(14), 3)
   console.log(`\nSélection de purge (14 j, 3 lignes, aucune écriture) : ${echantillon.length} identifiants`)
 
-  if (dryRun) {
-    console.log('\n--dry-run : instantané non publié.')
-    return
-  }
-
-  await writeGeoPurgeCounts(counts)
-  console.log('\nInstantané publié dans AppConfig (telemetry_geo_purge_counts).')
+  console.log(
+    dryRun
+      ? '\n--dry-run : instantané non publié.'
+      : '\nInstantané publié dans AppConfig (telemetry_geo_purge_counts).'
+  )
 }
 
 main()

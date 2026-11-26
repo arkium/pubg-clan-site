@@ -502,7 +502,7 @@ Orchestrated by `src/lib/cron-jobs.ts`. Triggered via:
 */30 * * * *  →  Encountered players PUBG clan resolution (one `Player` row per identity, priority index) — kill feed names first (« Joueur inconnu »)
 45 1 * * *  →  Clan membership sync (per-player clan check — observe mode by default)
 15 1 * * *  →  DB maintenance (closes runs stuck in `running` > 6 h ; only deletions: admin action log rows > 12 months, Coach IA conversations idle > 12 months and usage rows > 13 months, telemetry geolocation (replay 2D) > 30 days — 90 for Top 1 / custom, `src/lib/geo-retention.ts`, only once the « Conservation automatique » switch of `/settings/database` is on — off by default)
-0 6 * * *  →  Geo-purge count (volume purgeable des tracés GPS, tous seuils, lecture seule — ~247 s)
+0 6 * * *  →  Geo-purge count (volume purgeable des tracés GPS, tous seuils, lecture seule — 144 s le 2026-11-26 ; un seul comptage à la fois, bail `telemetry_geo_count_lease`)
 30 6 * * *  →  Resource map vehicle spots (véhicules observés de la Carte des ressources, 90 derniers jours — docs/features/carte-ressources.md)
 0 9 * * *  →  Admin daily digest (boîte « À traiter » vers le Discord d'administration, seulement si une action attend)
 */4 * * * *  →  Home showcase warm (appelle le web pour recalculer la vitrine avant l'expiration de son cache)
@@ -521,7 +521,13 @@ summary: **never query `Match` or `PubgApiCallLog` row by row in a page** (a `Ma
 failures are classed by `classifyPubgApiFailure` (404 = expected, 5xx / no response = transient, 429, other 4xx =
 to act on); a background PUBG call names its `source` and `priority` (`PUBG_API_SOURCE_PRIORITIES`, checked on the code).
 **Observability:** `/clans/[clanId]/settings/cron` dashboard shows last run time & errors.
-**Tracking:** `CronExecution` table stores execution logs.
+**Tracking:** `CronExecution` table stores execution logs — and the worker queues (resync, live-sync, aggregates).
+**A `CronExecution` read leads with `clanId` or with `action` + `status`** (indexes `(clanId, …)` and
+`(action, status, startedAt)`, 2026-11-26): the table holds ~200 k rows of history (249 Mo, more than the buffer pool),
+and the queue lookups, run every 2–3 s without an index, were the server's continuous disk load
+([database-performance.md](docs/ops/database-performance.md) §3.5, static check `cron-execution-queue-index.test.ts`).
+**Geo purge** (`src/lib/telemetry-geo-purge.ts`): batches advance by primary-key cursor; the count goes only through
+`refreshGeoPurgeCounts(holder)` (cross-process lease) — never `computeGeoPurgeCounts` + `writeGeoPurgeCounts` directly.
 **Database health:** `npx tsx scripts/db-health.ts status|report` (read-only) — measured state, index review and
 pending server recommendations in [database-performance.md](docs/ops/database-performance.md). Measure before adding
 or dropping an index (`EncounteredPlayer` carried 3× more index than data before it was dropped on 2026-10-27).

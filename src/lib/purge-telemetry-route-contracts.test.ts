@@ -10,13 +10,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 //  - sans comptage publié, démarrer une purge est refusé plutôt que lancé à l'aveugle ;
 //  - la purge démarre côté serveur et la réponse ne l'attend pas ;
 //  - l'interrupteur de la conservation automatique (fermé par défaut) ne s'ouvre que sur un booléen, et sa bascule
-//    entre au journal des actions d'administration.
+//    entre au journal des actions d'administration ;
+//  - jamais deux parcours à la fois (2026-11-26) : le bouton « Recompter » s'efface devant le bail d'un comptage en
+//    cours (cron, fin de purge) et devant une purge manuelle, et la page affiche aussi le comptage du cron.
 // Voir docs/TODO/todo.md, Administration, Lot 2, et docs/ops/database-performance.md §4.4.
 
 const mocks = vi.hoisted(() => ({
   getSessionFromRequest: vi.fn(),
   queryRaw: vi.fn(),
   adminActionLogCreate: vi.fn(),
+  isGeoCountRunning: vi.fn(),
+  isGeoPurgeRunning: vi.fn(),
   readGeoPurgeCounts: vi.fn(),
   readGeoPurgeRunForDisplay: vi.fn(),
   readGeoRetentionEnabled: vi.fn(),
@@ -41,6 +45,8 @@ vi.mock('@/lib/telemetry-geo-purge', async () => {
   return {
     parseSelection: actual.parseSelection,
     retentionTargetOf: actual.retentionTargetOf,
+    isGeoCountRunning: mocks.isGeoCountRunning,
+    isGeoPurgeRunning: mocks.isGeoPurgeRunning,
     readGeoPurgeCounts: mocks.readGeoPurgeCounts,
     readGeoPurgeRunForDisplay: mocks.readGeoPurgeRunForDisplay,
     readGeoRetentionEnabled: mocks.readGeoRetentionEnabled,
@@ -86,10 +92,12 @@ beforeEach(() => {
   mocks.getSessionFromRequest.mockResolvedValue({ userId: 7, activeMemberId: null, isSuperUser: true })
   mocks.queryRaw.mockResolvedValue([{ total: BigInt(18030) }])
   mocks.adminActionLogCreate.mockResolvedValue({})
+  mocks.isGeoCountRunning.mockResolvedValue(false)
+  mocks.isGeoPurgeRunning.mockResolvedValue(false)
   mocks.readGeoPurgeCounts.mockResolvedValue(null)
   mocks.readGeoPurgeRunForDisplay.mockResolvedValue(null)
   mocks.readGeoRetentionEnabled.mockResolvedValue(false)
-  mocks.refreshGeoPurgeCounts.mockResolvedValue(counts(2932))
+  mocks.refreshGeoPurgeCounts.mockResolvedValue({ status: 'done', counts: counts(2932) })
   mocks.requestGeoPurgeCancel.mockResolvedValue(true)
   mocks.writeGeoRetentionEnabled.mockResolvedValue(undefined)
 })
@@ -144,6 +152,14 @@ describe('GET /api/superuser/database/purge-telemetry', () => {
     const body = await (await GET(getRequest() as never)).json()
 
     expect(body.retention).toEqual({ enabled: false, nextTarget: 780 + 9 })
+  })
+
+  it('affiche « comptage en cours » aussi quand c’est le cron (ou une fin de purge) qui compte', async () => {
+    const { GET } = await freshRoute()
+    expect((await (await GET(getRequest() as never)).json()).recounting).toBe(false)
+
+    mocks.isGeoCountRunning.mockResolvedValue(true)
+    expect((await (await GET(getRequest() as never)).json()).recounting).toBe(true)
   })
 
   it('volume de la prochaine nuit inconnu sans comptage publié, jamais 0', async () => {
@@ -219,8 +235,29 @@ describe('POST /api/superuser/database/purge-telemetry', () => {
     const body = await (await POST(postRequest({ action: 'recount' }) as never)).json()
 
     expect(body).toMatchObject({ ok: true, started: true })
-    expect(mocks.refreshGeoPurgeCounts).toHaveBeenCalled()
-    resolveCount(counts(2932))
+    expect(mocks.refreshGeoPurgeCounts).toHaveBeenCalledWith('manual')
+    resolveCount({ status: 'done', counts: counts(2932) })
+  })
+
+  it('ne relance pas de comptage quand un autre tient le bail (cron de 06:00, fin de purge)', async () => {
+    mocks.isGeoCountRunning.mockResolvedValue(true)
+
+    const { POST } = await freshRoute()
+    const body = await (await POST(postRequest({ action: 'recount' }) as never)).json()
+
+    expect(body).toEqual({ ok: true, alreadyRunning: true })
+    expect(mocks.refreshGeoPurgeCounts).not.toHaveBeenCalled()
+  })
+
+  it('refuse un recomptage pendant une purge manuelle : elle recompte à sa fin', async () => {
+    mocks.isGeoPurgeRunning.mockResolvedValue(true)
+
+    const { POST } = await freshRoute()
+    const res = await POST(postRequest({ action: 'recount' }) as never)
+
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toMatch(/purge est en cours/)
+    expect(mocks.refreshGeoPurgeCounts).not.toHaveBeenCalled()
   })
 
   it('ouvre et ferme la conservation automatique sans rien effacer sur le moment', async () => {

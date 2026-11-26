@@ -5,6 +5,8 @@ import { prisma } from '@/lib/prisma'
 import { getSessionFromRequest } from '@/lib/auth-session'
 import {
   clearGeoPurgeRun,
+  isGeoCountRunning,
+  isGeoPurgeRunning,
   parseSelection,
   readGeoPurgeCounts,
   readGeoPurgeRunForDisplay,
@@ -32,7 +34,10 @@ import {
  * 01:15, `applyGeoRetention`) : rien n'est effacé sur le moment.
  */
 
-/** Un recomptage manuel à la fois : deux scans simultanés se disputeraient les mêmes 22 Go. */
+/**
+ * Recomptage lancé par ce process web. Le bail en base (`isGeoCountRunning`) couvre en plus le comptage du cron et celui
+ * de fin de purge : jamais deux parcours de la table à la fois.
+ */
 let recountInFlight = false
 
 async function requireSuperUser(req: NextRequest) {
@@ -46,10 +51,11 @@ export async function GET(req: NextRequest) {
       return Response.json({ error: 'Unauthorized' }, { status: 403 })
     }
 
-    const [counts, run, retentionEnabled] = await Promise.all([
+    const [counts, run, retentionEnabled, countRunning] = await Promise.all([
       readGeoPurgeCounts(),
       readGeoPurgeRunForDisplay(),
       readGeoRetentionEnabled(),
+      isGeoCountRunning(),
     ])
 
     // Sert de repère quand aucun comptage n'a encore été publié (première installation du cron).
@@ -60,7 +66,8 @@ export async function GET(req: NextRequest) {
     return Response.json({
       counts,
       run,
-      recounting: recountInFlight,
+      // Un comptage du cron (06:00) ou d'une fin de purge s'affiche aussi : la page n'en relance pas un second.
+      recounting: recountInFlight || countRunning,
       totalRows: Number(totalRowsRes[0]?.total ?? 0),
       retention: { enabled: retentionEnabled, nextTarget: retentionTargetOf(counts) },
     })
@@ -106,12 +113,21 @@ async function handlePost(req: NextRequest) {
     }
 
     if (body.action === 'recount') {
-      if (recountInFlight) {
+      if (recountInFlight || (await isGeoCountRunning())) {
         return Response.json({ ok: true, alreadyRunning: true })
       }
+      if (await isGeoPurgeRunning()) {
+        return Response.json(
+          { error: 'Une purge est en cours : le comptage sera refait à sa fin.' },
+          { status: 409 }
+        )
+      }
       recountInFlight = true
-      // Détaché de la réponse : le scan dure ~4 min, la page se contente de relire le statut.
-      void refreshGeoPurgeCounts()
+      // Détaché de la réponse : le scan dure ~2 min 30, la page se contente de relire le statut.
+      void refreshGeoPurgeCounts('manual')
+        .then((result) => {
+          if (result.status === 'skipped') console.info(`[geo-purge] recomptage manuel ignoré : ${result.reason}`)
+        })
         .catch((error) => console.error('[geo-purge] recomptage manuel impossible', error))
         .finally(() => {
           recountInFlight = false

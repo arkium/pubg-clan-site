@@ -221,8 +221,8 @@ describe('conservation de la géolocalisation', () => {
   const datesOf = (call: unknown[]) => call.slice(1).filter((value): value is Date => value instanceof Date)
   const ids = (count: number, from = 0) => Array.from({ length: count }, (_, index) => ({ id: `t${from + index}` }))
 
-  it('30 jours, 90 pour un Top 1 ou un custom (décision du 2026-10-27, affichée sur les pages publiques)', () => {
-    expect(GEO_RETENTION_DAYS).toBe(30)
+  it('60 jours, 90 pour un Top 1 ou un custom (décision du 2026-10-27, 60 jours au lieu de 30 depuis le 2026-11-26, affichée sur les pages publiques)', () => {
+    expect(GEO_RETENTION_DAYS).toBe(60)
     expect(GEO_PROTECTED_RETENTION_DAYS).toBe(90)
   })
 
@@ -230,7 +230,7 @@ describe('conservation de la géolocalisation', () => {
     const now = new Date(2026, 9, 27, 1, 15, 0)
     const { standardCutoff, protectedCutoff } = resolveRetentionCutoffs(now)
 
-    expect(standardCutoff.getTime()).toBe(new Date(2026, 8, 27).getTime())
+    expect(standardCutoff.getTime()).toBe(new Date(2026, 7, 28).getTime())
     expect(protectedCutoff.getTime()).toBe(new Date(2026, 6, 29).getTime())
   })
 
@@ -245,7 +245,7 @@ describe('conservation de la géolocalisation', () => {
 
     expect(mocks.queryRaw).toHaveBeenCalledTimes(2)
     expect(mocks.executeRaw).toHaveBeenCalledTimes(2)
-    // Chaque sélection porte les deux bornes : 30 jours pour tous, 90 pour les matchs protégés.
+    // Chaque sélection porte les deux bornes : 60 jours pour tous, 90 pour les matchs protégés.
     const { standardCutoff, protectedCutoff } = resolveRetentionCutoffs(now)
     expect(datesOf(mocks.queryRaw.mock.calls[0])).toEqual([standardCutoff, protectedCutoff])
     const sql = (mocks.queryRaw.mock.calls[0][0] as TemplateStringsArray).join('?')
@@ -445,13 +445,17 @@ describe('retentionTargetOf', () => {
     byThreshold,
   })
 
-  it('matchs ordinaires au-delà de 30 jours + protégés au-delà de 90 (comptage du 2026-10-27 : 7 609)', () => {
-    expect(retentionTargetOf(counts({ '30': threshold(7_609, 895), '90': threshold(0, 0) }))).toBe(7_609)
-    expect(retentionTargetOf(counts({ '30': threshold(100, 40), '90': threshold(0, 12) }))).toBe(112)
+  it('matchs ordinaires au-delà de 60 jours + protégés au-delà de 90 (comptage du 2026-11-26 : 572 + 14)', () => {
+    expect(retentionTargetOf(counts({ '60': threshold(572, 920), '90': threshold(0, 14) }))).toBe(586)
+    expect(retentionTargetOf(counts({ '60': threshold(100, 40), '90': threshold(0, 12) }))).toBe(112)
+  })
+
+  it('lit le seuil de la durée en vigueur : le seuil de 30 jours ne la remplace pas', () => {
+    expect(retentionTargetOf(counts({ '30': threshold(16_910, 2_557), '90': threshold(0, 14) }))).toBeNull()
   })
 
   it('null sans comptage publié : un volume inconnu n’est pas zéro', () => {
     expect(retentionTargetOf(null)).toBeNull()
-    expect(retentionTargetOf(counts({ '30': threshold(10, 0) }))).toBeNull()
+    expect(retentionTargetOf(counts({ '60': threshold(10, 0) }))).toBeNull()
   })
 })

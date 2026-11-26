@@ -135,7 +135,7 @@ describe('textes de la barre', () => {
       'Sur le site depuis le 23 mai 2026 ; PUBG ne garde les parties qu’environ 14 jours : l’historique commence au plus tôt 14 jours avant l’arrivée sur le site.',
       'Parties avec le clan depuis le 11 mai 2026 (812 parties).',
       'Objets consommés : aucune donnée pour l’instant.',
-      expect.stringContaining('30 jours, 90 pour un Top 1 ou une partie custom'),
+      expect.stringContaining('60 jours, 90 pour un Top 1 ou une partie custom'),
     ])
   })
 

@@ -1140,8 +1140,8 @@ export async function processChallenges() {
 }
 
 /**
- * Un passage à la fois : la purge de conservation peut durer (première nuit après l'ouverture de l'interrupteur :
- * 16 910 matchs au comptage du 2026-11-26), et un second passage lancé à la main relirait la même table en parallèle.
+ * Un passage à la fois : la purge de conservation peut durer (la première nuit après l'ouverture de l'interrupteur vide
+ * tout le stock au-delà des bornes), et un second passage lancé à la main relirait la même table en parallèle.
  */
 async function runDbMaintenance() {
   if (globalForCron.dbMaintenanceInProgress) {
@@ -1191,7 +1191,7 @@ async function runDbMaintenanceSteps() {
     console.error('[Cron] DB maintenance — coach history purge failed', error)
   }
 
-  // … et la géolocalisation de la télémétrie (replay, tracés) : 30 jours, 90 pour un Top 1 ou un custom
+  // … et la géolocalisation de la télémétrie (replay, tracés) : 60 jours, 90 pour un Top 1 ou un custom
   // (docs/ops/database-performance.md §4.4, décision du 2026-10-27), seulement si l'interrupteur de /settings/database
   // est ouvert — il est fermé par défaut.
   try {

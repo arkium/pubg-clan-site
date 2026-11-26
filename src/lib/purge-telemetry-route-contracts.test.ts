@@ -83,6 +83,7 @@ const counts = (purgeable: number, protectedMatches = 211) => ({
   byThreshold: {
     '14': { cutoff: '2026-09-09T00:00:00.000Z', targeted: purgeable + protectedMatches, protectedMatches, purgeable },
     '30': { cutoff: '2026-09-27T00:00:00.000Z', targeted: 900, protectedMatches: 120, purgeable: 780 },
+    '60': { cutoff: '2026-08-28T00:00:00.000Z', targeted: 300, protectedMatches: 40, purgeable: 260 },
     '90': { cutoff: '2026-07-29T00:00:00.000Z', targeted: 9, protectedMatches: 9, purgeable: 0 },
   },
 })
@@ -145,13 +146,14 @@ describe('GET /api/superuser/database/purge-telemetry', () => {
     expect((await GET(getRequest() as never)).status).toBe(403)
   })
 
-  it('expose l’interrupteur de conservation et le volume de sa prochaine nuit (30 jours + protégés au-delà de 90)', async () => {
+  it('expose l’interrupteur de conservation et le volume de sa prochaine nuit (60 jours + protégés au-delà de 90)', async () => {
     mocks.readGeoPurgeCounts.mockResolvedValue(counts(2932))
 
     const { GET } = await freshRoute()
     const body = await (await GET(getRequest() as never)).json()
 
-    expect(body.retention).toEqual({ enabled: false, nextTarget: 780 + 9 })
+    // Le seuil de 60 jours (260), pas celui de 30 (780) : la durée en vigueur depuis le 2026-11-26.
+    expect(body.retention).toEqual({ enabled: false, nextTarget: 260 + 9 })
   })
 
   it('affiche « comptage en cours » aussi quand c’est le cron (ou une fin de purge) qui compte', async () => {

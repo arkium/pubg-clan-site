@@ -22,12 +22,12 @@ test('conservation automatique : fermée par défaut, ouverte après confirmatio
   await expect(toggle).toHaveAttribute('aria-checked', 'false')
   await expect(toggle).toBeEnabled()
   await expect(description).toContainText('Fermée : aucun tracé n’est vidé automatiquement')
-  await expect(description).toContainText(/environ 7\s609 matchs la première nuit/)
+  await expect(description).toContainText('environ 586 matchs la première nuit')
 
   // Ouvrir demande confirmation, volume compris ; annuler n'envoie rien.
   await toggle.click()
   const confirm = page.getByTestId('geo-retention-confirm')
-  await expect(confirm).toContainText(/environ 7\s609 matchs/)
+  await expect(confirm).toContainText('environ 586 matchs')
   await expect(confirm).toContainText('rien ne pourra les recréer')
   await confirm.getByRole('button', { name: 'Annuler' }).click()
   await expect(confirm).toHaveCount(0)
@@ -37,7 +37,7 @@ test('conservation automatique : fermée par défaut, ouverte après confirmatio
   await toggle.click()
   await page.getByTestId('geo-retention-confirm').getByRole('button', { name: 'Ouvrir' }).click()
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
-  await expect(description).toContainText('Ouverte : chaque nuit à 01:15, la maintenance vide les tracés de plus de 30 jours (90 pour les Top 1')
+  await expect(description).toContainText('Ouverte : chaque nuit à 01:15, la maintenance vide les tracés de plus de 60 jours (90 pour les Top 1')
   expect(posts).toEqual([{ action: 'retention', enabled: true }])
 
   // Fermer n'efface rien : pas de confirmation.

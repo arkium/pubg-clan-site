@@ -568,7 +568,7 @@ export async function writeGeoRetentionEnabled(enabled: boolean): Promise<void> 
 
 /**
  * Ce que la prochaine purge de conservation viderait, d'après le comptage publié : les matchs ordinaires au-delà de
- * 30 jours et les protégés au-delà de 90 ; `null` sans comptage. Ordre de grandeur seulement : le comptage date de
+ * `GEO_RETENTION_DAYS` (60 jours) et les protégés au-delà de 90 ; `null` sans comptage. Ordre de grandeur seulement : le comptage date de
  * 06:00 et la purge de 01:15 avance sa borne d'une journée.
  */
 export function retentionTargetOf(counts: GeoPurgeCounts | null): number | null {
@@ -611,7 +611,7 @@ export async function selectRetentionBatch(
 /**
  * Vide, par lots, la géolocalisation des matchs au-delà de leur durée de conservation. Une nuit ordinaire ne trouve que
  * les matchs d'une journée (~600, trois lots) ; la première après l'ouverture de l'interrupteur, tout le stock au-delà
- * des bornes (7 609 matchs au comptage du 2026-10-27).
+ * des bornes (à 60 jours, ~590 matchs au comptage du 2026-11-26 : la purge manuelle du 25/11 avait déjà vidé le reste).
  */
 export async function purgeExpiredGeolocation(
   now: Date = new Date(),

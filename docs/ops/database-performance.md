@@ -124,8 +124,8 @@ Cron `db_maintenance` (`DB_MAINTENANCE_CRON`, défaut `15 1 * * *`, `src/lib/db-
 Actif après déploiement uniquement : le déploiement de production tourne avec du code plus ancien.
 
 Depuis, la tâche porte aussi les purges de conservation, chacune isolée : journal des actions d'administration
-(12 mois), historique du Coach IA (12 et 13 mois) et, depuis le 2026-10-27, géolocalisation de la télémétrie (30 jours,
-90 pour un Top 1 ou un custom — §4.4).
+(12 mois), historique du Coach IA (12 et 13 mois) et, depuis le 2026-10-27, géolocalisation de la télémétrie (60 jours
+depuis le 2026-11-26, 30 avant ; 90 pour un Top 1 ou un custom — §4.4).
 
 ### 3.3 bis Cartographie tactique : une requête de 15 s réécrite (2026-10-04)
 
@@ -326,8 +326,16 @@ Préalables, à lire dans le rapport de `scripts/db-server-diagnostic.sh` avant 
   - **Statistiques et événements de jeu** (résultats, kills, tirs, dégâts, réanimations, véhicules, cellules de
     positions, positions de fin de zone) : **sans limite de durée, jusqu'à une demande de retrait**.
   - **Géolocalisation** (`positionSamples`, `trajectorySegments`, et leurs colonnes `*Gz`) — ce qui prend la place,
-    pour le replay 2D et les tracés : **30 jours**, **90 jours** pour les matchs protégés (Top 1, parties custom, support
-    des tournois). Durées dans `src/lib/geo-retention.ts`, lues par `/a-propos/methodologie` et `/confidentialite`.
+    pour le replay 2D et les tracés : **60 jours** (30 jusqu'au 2026-11-26, voir ci-dessous), **90 jours** pour les
+    matchs protégés (Top 1, parties custom, support des tournois). Durées dans `src/lib/geo-retention.ts`, lues par
+    `/a-propos/methodologie` et `/confidentialite`.
+  - **Durée portée de 30 à 60 jours le 2026-11-26** (choix de l'exploitant, avant d'ouvrir l'interrupteur) : à 30 jours,
+    la première nuit aurait vidé 16 924 matchs ; à 60, elle en vide **~586** (572 ordinaires au-delà de 60 jours et 14
+    protégés au-delà de 90, comptage du 2026-11-26), la purge manuelle du 25/11 à 60 jours ayant déjà vidé le reste.
+    Contrepartie : environ deux fois plus de géolocalisation gardée qu'à 30 jours (~600 matchs par jour), soit le
+    niveau du 2026-11-26 (36 937 matchs) — la table cesse de grossir pour la géolocalisation sans libérer d'espace, et
+    le comptage de 06:00 garde sa durée (144 s). L'interrupteur s'ouvre la nuit qui suit le déploiement de cette durée :
+    ouvert avant, la maintenance aurait vidé à 30 jours.
   - **Application** : chaque nuit par `db_maintenance` (01:15), `applyGeoRetention` puis `purgeExpiredGeolocation`
     (`src/lib/telemetry-geo-purge.ts`), par lots de 250 et jusqu'à épuisement — **seulement si l'interrupteur est
     ouvert**. La purge manuelle de `/settings/database` reste pour aller plus loin ; elle ne touche jamais les matchs
@@ -340,23 +348,24 @@ Préalables, à lire dans le rapport de `scripts/db-server-diagnostic.sh` avant 
     à l'autre. Comptage et conservation s'effacent devant une purge manuelle en cours (elle recompte à sa fin) ;
     `db_maintenance` et le comptage ont en plus leur garde de process.
   - **Au 2026-11-26** : interrupteur toujours fermé ; 36 937 matchs portent une géolocalisation sur 56 053, dont
-    **16 910** au-delà de 30 jours (protégés exclus) — le volume de la première nuit après l'ouverture.
+    16 910 au-delà de 30 jours et 572 au-delà de 60 (protégés exclus).
   - **Interrupteur — fermé par défaut** (décision du 2026-10-27) : « Conservation automatique » en tête de la section
     « Purger les tracés GPS » de `/settings/database` (SuperUser), clé `AppConfig.telemetry_geo_retention_enabled` ;
     seule la valeur `true` l'ouvre. Ouvrir demande une confirmation qui annonce le volume de la première nuit
     (`retentionTargetOf`, d'après le comptage de 06:00) ; fermer ne demande rien. Chaque bascule entre au journal des
     actions d'administration (`superuser/database/purge-telemetry`, résultat `retentionEnabled`). Fermé, la maintenance
     saute l'étape : `[Cron] DB maintenance — geolocation purge skipped: switch off`. Tant qu'il reste fermé, les pages
-    publiques annoncent 30 jours alors que les positions restent plus longtemps.
-  - **Durées en constantes, pas en réglage** (décision du 2026-10-27) : la durée est un engagement daté de
-    `/confidentialite`. La changer = modifier `src/lib/geo-retention.ts` (valeurs parmi 7, 14, 30, 60, 90 : les seuils
-    du comptage de 06:00, sinon `tsc` refuse), mettre à jour les deux tests qui figent 30 / 90
-    (`telemetry-geo-purge.test.ts`, `e2e/legal.spec.ts`), avancer `LEGAL_UPDATED_AT` et `METHODOLOGY_UPDATED_AT`, puis
-    déployer.
-  - **Volume** (comptage du 2026-10-27) : 25 627 matchs portent une géolocalisation sur 37 743 ; la première nuit après
-    l'ouverture en vide **7 609** (antérieurs au 27/09, protégés exclus), aucun match protégé n'a plus de 90 jours.
-    Une nuit ordinaire n'en vide ensuite que les matchs d'une journée (~600).
-  - **Ce qui disparaît au-delà** : le replay 2D (message « les positions ne sont gardées que 30 jours… ») et les tracés
+    publiques annoncent une durée (60 jours) alors que les positions restent plus longtemps.
+  - **Durées en constantes, pas en réglage** (décision du 2026-10-27, confirmée le 2026-11-26) : la durée est un
+    engagement daté de `/confidentialite`. La changer = modifier `src/lib/geo-retention.ts` (valeurs parmi 7, 14, 30,
+    60, 90 : les seuils du comptage de 06:00), mettre à jour les tests qui figent la durée (`telemetry-geo-purge.test.ts`,
+    `page-scope.test.ts`, `purge-telemetry-route-contracts.test.ts`, `e2e/legal.spec.ts`, `e2e/settings-database.spec.ts`
+    et sa fixture `e2e/support/database.ts`), avancer `LEGAL_UPDATED_AT` et `METHODOLOGY_UPDATED_AT` (cette dernière
+    figée aussi dans `seo/structured-data.test.ts`), puis déployer — fait ainsi pour le passage à 60 jours.
+  - **Volume** (comptage du 2026-10-27, à 30 jours) : 25 627 matchs portaient une géolocalisation sur 37 743 ; la
+    première nuit aurait vidé **7 609** matchs. Une nuit ordinaire n'en vide ensuite que les matchs d'une journée
+    (~600).
+  - **Ce qui disparaît au-delà** : le replay 2D (message « les positions ne sont gardées que 60 jours… ») et les tracés
     du débriefing. Le reste du débriefing tient : les équipes viennent de `memberStats` d'abord, les positions n'en sont
     que le repli. Les cellules de la page Positions (`PositionMetricCell`, rattrapage terminé le 2026-10-04) et les
     positions de fin de zone (`zone-closure-positions.ts`) sont écrites au parsing et survivent à la purge.

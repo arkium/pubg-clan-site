@@ -64,7 +64,7 @@ test('À propos mène à la méthodologie, datée, avec les réglages en vigueur
 
   await page.getByRole('link', { name: 'méthodologie' }).click()
   await expect(page).toHaveURL(/\/a-propos\/methodologie$/)
-  await expect(page.locator('main time').first()).toHaveAttribute('datetime', '2026-10-28')
+  await expect(page.locator('main time').first()).toHaveAttribute('datetime', '2026-11-26')
   const powerScore = page.locator('#power-score')
   await expect(powerScore).toContainText('Score brut')
   await expect(powerScore).toContainText(/score moyen de la ligue/)
@@ -74,7 +74,7 @@ test('À propos mène à la méthodologie, datée, avec les réglages en vigueur
   const data = page.locator('#donnees')
   await expect(data).toContainText('environ 14 jours')
   await expect(data).toContainText('jusqu’à une demande de retrait')
-  await expect(data).toContainText('replay 2D et tracés : 30 jours, 90 pour un Top 1 ou une partie custom')
+  await expect(data).toContainText('replay 2D et tracés : 60 jours, 90 pour un Top 1 ou une partie custom')
   await expect(data.getByRole('link', { name: 'Confidentialité' })).toHaveAttribute('href', '/confidentialite')
 })
 
@@ -95,7 +95,7 @@ test('confidentialité : le sommaire mène aux sections, « Tes droits » au for
   await expect(page.getByRole('heading', { level: 2, name: /Tes droits/ })).toBeInViewport()
 
   await expect(page.locator('#finalite')).toContainText('Statistiques de jeu : jusqu’à une demande de retrait.')
-  await expect(page.locator('#finalite')).toContainText('(replay 2D, tracés) : 30 jours, 90 pour un Top 1 ou une partie custom.')
+  await expect(page.locator('#finalite')).toContainText('(replay 2D, tracés) : 60 jours, 90 pour un Top 1 ou une partie custom.')
 
   const rights = page.locator('#droits')
   await expect(rights).toContainText('Autorité de protection des données (APD)')

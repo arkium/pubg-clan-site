@@ -44,8 +44,9 @@ b) et h) à trancher :
   UTC : écrites depuis un poste à l'heure de Paris. Correctif proposé : `TZ=Europe/Paris` dans les **quatre** services
   (web, telemetry-worker, cron, telemetry-aggregates), en même temps, puis un recalcul des agrégats de la période en
   cours ; ou des bornes calculées explicitement à l'heure de Paris dans `period.ts` et ses copies.
-- **b) Conservation des positions — à décider.** La Méthodologie et la barre annoncent 30 jours (90 pour un Top 1 ou
-  un custom) ; la purge n'agit qu'une fois ouvert l'interrupteur de /settings/database, fermé par défaut.
+- **b) Conservation des positions — décidé le 2026-11-26.** La Méthodologie et la barre annoncent 60 jours (90 pour un
+  Top 1 ou un custom) ; l'interrupteur de /settings/database s'ouvre la nuit qui suit ce déploiement, et la purge
+  tient alors la durée annoncée (docs/ops/database-performance.md §4.4).
 - **c) Objets consommés — corrigé.** Plus de date écrite (la page disait 17/09, le Coach 18/09, les données du clan 25
   partent du 7) : `loadItemUseStats` rend `trackingStart` (première partie avec un objet, toutes périodes), lu par les
   états vides des deux pages (`itemTrackingSentence`, `clan-playstyle.ts`) et par `getItemUsage` du Coach

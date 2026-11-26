@@ -17,7 +17,7 @@ import { prisma } from '@/lib/prisma'
  * Seules exceptions, hors de ce module : la tâche de maintenance (`runDbMaintenance`, `src/lib/cron-jobs.ts`) purge le
  * journal des actions d'administration au-delà de 12 mois (`purgeExpiredAdminActions`), l'historique du Coach IA —
  * fils inactifs depuis 12 mois, lignes d'usage de plus de 13 mois (`purgeExpiredCoachHistory`) — et la géolocalisation
- * de la télémétrie au-delà de 30 jours, 90 pour un Top 1 ou un custom (`applyGeoRetention`, derrière un interrupteur
+ * de la télémétrie au-delà de 60 jours, 90 pour un Top 1 ou un custom (`applyGeoRetention`, derrière un interrupteur
  * fermé par défaut).
  */
 

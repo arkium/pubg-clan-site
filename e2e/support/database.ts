@@ -2,22 +2,23 @@ import type { ApiMock } from './api'
 
 /**
  * Base de données (/settings/database, SuperUser) — réponses figées. Le comptage de purge reprend celui de la production
- * du 2026-10-27 : 7 609 matchs ordinaires au-delà de 30 jours, aucun match protégé au-delà de 90. La conservation
- * automatique est fermée par défaut ; les envois de la page sont rendus pour être vérifiés.
+ * du 2026-11-26 : conservation à 60 jours, première nuit = 572 matchs ordinaires au-delà de 60 jours + 14 protégés
+ * au-delà de 90 (la purge manuelle du 25/11 à 60 jours avait vidé le reste). La conservation automatique est fermée par
+ * défaut ; les envois de la page sont rendus pour être vérifiés.
  */
 const PURGE_COUNTS = {
-  computedAt: '2026-10-27T05:01:46.854Z',
-  durationMs: 106_347,
-  totalRows: 37_743,
-  totalWithGeo: 25_627,
-  protectedMatches: 2_399,
+  computedAt: '2026-11-26T05:02:24.977Z',
+  durationMs: 144_488,
+  totalRows: 56_053,
+  totalWithGeo: 36_937,
+  protectedMatches: 4_026,
   byThreshold: {
-    '7': { cutoff: '2026-10-20T00:00:00.000Z', targeted: 21_461, protectedMatches: 2_003, purgeable: 19_458 },
-    '14': { cutoff: '2026-10-13T00:00:00.000Z', targeted: 17_207, protectedMatches: 1_624, purgeable: 15_583 },
-    '30': { cutoff: '2026-09-27T00:00:00.000Z', targeted: 8_504, protectedMatches: 895, purgeable: 7_609 },
-    '60': { cutoff: '2026-08-28T00:00:00.000Z', targeted: 14, protectedMatches: 14, purgeable: 0 },
-    '90': { cutoff: '2026-07-29T00:00:00.000Z', targeted: 0, protectedMatches: 0, purgeable: 0 },
-    all: { cutoff: null, targeted: 25_627, protectedMatches: 2_399, purgeable: 23_228 },
+    '7': { cutoff: '2026-11-19T00:00:00.000Z', targeted: 33_425, protectedMatches: 3_670, purgeable: 29_755 },
+    '14': { cutoff: '2026-11-12T00:00:00.000Z', targeted: 29_406, protectedMatches: 3_340, purgeable: 26_066 },
+    '30': { cutoff: '2026-10-27T00:00:00.000Z', targeted: 19_467, protectedMatches: 2_557, purgeable: 16_910 },
+    '60': { cutoff: '2026-09-27T00:00:00.000Z', targeted: 1_492, protectedMatches: 920, purgeable: 572 },
+    '90': { cutoff: '2026-08-28T00:00:00.000Z', targeted: 14, protectedMatches: 14, purgeable: 0 },
+    all: { cutoff: null, targeted: 36_937, protectedMatches: 4_026, purgeable: 32_911 },
   },
 }
 
@@ -59,7 +60,7 @@ export function mockDatabaseSettings(api: ApiMock, options: { retentionEnabled?:
         run: null,
         recounting: false,
         totalRows: PURGE_COUNTS.totalRows,
-        retention: { enabled: retentionEnabled, nextTarget: 7_609 },
+        retention: { enabled: retentionEnabled, nextTarget: 586 },
       },
     }))
     .on('POST', '/api/superuser/database/purge-telemetry', (_url, request) => {

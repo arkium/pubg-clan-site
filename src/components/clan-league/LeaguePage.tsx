@@ -14,7 +14,7 @@ import { usePageData } from '@/hooks/usePageData'
 import { usePagePeriod } from '@/hooks/usePagePeriod'
 import { useSelectedClan } from '@/hooks/useSelectedClan'
 import {
-  LEAGUE_CRITERIA,
+  leagueCriteria,
   leagueCriterion,
   leagueMatchTypeOption,
   rankByCriterion,
@@ -33,7 +33,7 @@ function LeagueContent({ findings, formula }: { findings?: React.ReactNode; form
   // Période de la page : URL, puis mémoire de la visite, puis semaine (docs/TODO/sticky.md §4.E).
   const { period, setPeriod, ready } = usePagePeriod(STANDARD_PERIODS, 'week')
   const [matchType, setMatchType] = useState<LeagueMatchType>('official')
-  const [criterion, setCriterion] = useState<LeagueCriterion>('power')
+  const [chosenCriterion, setCriterion] = useState<LeagueCriterion>('power')
   const [blueOpen, setBlueOpen] = useState(false)
   const [now] = useState(() => new Date())
   const { authenticated, authDisabled, isSuperUser, members, activeMemberId } = useAuthSession()
@@ -50,6 +50,9 @@ function LeagueContent({ findings, formula }: { findings?: React.ReactNode; form
   }
 
   const { data, loading, error } = usePageData(ready ? `/api/clans-leaderboard?period=${period}&matchType=${matchType}` : null, pickLeague)
+  // « Équipe » n'existe que si la catégorie est ouverte (/settings/league) ; refermée, la page revient au Power score.
+  const criteria = leagueCriteria(data?.scoring.settings)
+  const criterion: LeagueCriterion = criteria.some((entry) => entry.key === chosenCriterion) ? chosenCriterion : 'power'
   const ranked = useMemo(() => (data ? rankByCriterion(data.standings, criterion) : []), [criterion, data])
   const mine = ranked.find((entry) => entry.clanId === mineClanId) ?? null
   const mineQualifying = data?.qualifying.find((clan) => clan.clanId === mineClanId) ?? null
@@ -97,7 +100,7 @@ function LeagueContent({ findings, formula }: { findings?: React.ReactNode; form
                 variant="compact"
                 currentLabel={leagueCriterion(criterion).label}
                 leftIcon={<ArrowDownUp className="h-3.5 w-3.5" aria-hidden="true" />}
-                items={LEAGUE_CRITERIA.map((entry) => ({
+                items={criteria.map((entry) => ({
                   key: entry.key,
                   label: entry.label,
                   active: entry.key === criterion,
@@ -174,7 +177,7 @@ function LeagueContent({ findings, formula }: { findings?: React.ReactNode; form
             formule du serveur (semaine, parties normales) tant que le classement n'est pas là, puis l'explication de la
             période et du type choisis ; « En bref » du serveur rangé dessous. */}
         <CalculationHelp methodologyHref={`${METHODOLOGY_PATH}#power-score`} summary={findings} testId="power-score-help">
-          {data ? <PowerScoreExplanation scoring={data.scoring} /> : formula}
+          {data ? <PowerScoreExplanation scoring={data.scoring} matchType={data.matchType} /> : formula}
         </CalculationHelp>
       </div>
     </>

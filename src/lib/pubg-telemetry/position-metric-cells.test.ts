@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import type { PrismaClient } from '@prisma/client'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   buildPositionMetricCellRows,
+  knocksTakenByMember,
   parseStoredPositionSnapshot,
+  persistPositionMetricCellsForMatch,
 } from '@/lib/position-metric-cells'
 import type { ParsedTelemetrySnapshot } from '@/lib/pubg-telemetry/parser'
 
@@ -192,5 +195,53 @@ describe('position metric cells', () => {
     expect(snapshot.positionSamples).toHaveLength(1)
     expect(snapshot.deathSamples).toEqual([])
     expect(snapshot.shotSamples).toEqual([])
+  })
+})
+
+describe('mises à terre subies (indice Équipe de la Ligue)', () => {
+  const squad = {
+    ...match,
+    members: [
+      { memberId: 42, member: { clanId: 1, pubgAccountId: 'account-42', pubgPlayerName: 'Kraken' } },
+      { memberId: 43, member: { clanId: 1, pubgAccountId: 'account-43', pubgPlayerName: 'Menez' } },
+      { memberId: 44, member: { clanId: 1, pubgAccountId: 'account-44', pubgPlayerName: 'Absent' } },
+    ],
+  }
+  const played = () => {
+    const snapshot = emptySnapshot()
+    const at = (memberKey: string) => ({ memberKey, phase: 1, timestampSeconds: 1, x: 1000, y: 1000, inVehicle: false })
+    snapshot.positionSamples = [at('account-42'), at('account-43')]
+    const knock = (memberKey: string, role: 'knocker' | 'victim') => ({ memberKey, phase: 2, timestampSeconds: 60, x: 2000, y: 2000, role })
+    snapshot.knockoutSamples = [knock('account-42', 'victim'), knock('account-42', 'victim'), knock('account-43', 'knocker')] as ParsedTelemetrySnapshot['knockoutSamples']
+    return snapshot
+  }
+  /** Client Prisma simulé : la lecture de la partie et les écritures de la transaction, gardées pour vérification. */
+  const client = () => {
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 })
+    const transaction = { positionMetricCell: { deleteMany: vi.fn(), createMany: vi.fn() }, squadMember: { updateMany } }
+    const mock = { squadMatch: { findUnique: vi.fn().mockResolvedValue(squad) }, $transaction: (run: (tx: unknown) => Promise<unknown>) => run(transaction) }
+    return { mock: mock as unknown as PrismaClient, updateMany }
+  }
+
+  it('compte les chutes de chaque joueur vu ; zéro s’il n’est jamais tombé, rien s’il est absent de la télémétrie', () => {
+    expect([...knocksTakenByMember(buildPositionMetricCellRows(squad, played()))]).toEqual([[42, 2], [43, 0]])
+  })
+
+  it('écrit une fois par valeur, jamais pour un joueur absent', async () => {
+    const { mock, updateMany } = client()
+    await persistPositionMetricCellsForMatch('match-1', played(), mock)
+    expect(updateMany.mock.calls.map(([call]) => call)).toEqual([
+      { where: { squadMatchId: 'match-1', memberId: { in: [42] } }, data: { knocksTaken: 2 } },
+      { where: { squadMatchId: 'match-1', memberId: { in: [43] } }, data: { knocksTaken: 0 } },
+    ])
+  })
+
+  it('vieil instantané sans mises à terre gardées, ou partie vide : n’écrit rien', async () => {
+    const old = client()
+    await persistPositionMetricCellsForMatch('match-1', played(), old.mock, false)
+    expect(old.updateMany).not.toHaveBeenCalled()
+    const empty = client()
+    await persistPositionMetricCellsForMatch('match-1', emptySnapshot(), empty.mock)
+    expect(empty.updateMany).not.toHaveBeenCalled()
   })
 })

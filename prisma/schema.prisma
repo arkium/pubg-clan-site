@@ -796,6 +796,10 @@ model SquadMatch {
   totalAssists Int
   totalRevives Int
 
+  /// Bots distincts du lobby complet, écrits à l'import (Ligue : partie plus facile, docs/features/ligue-clans.md §1 ter).
+  /// NULL : inconnu (parties d'avant l'ajout, hors rattrapage) — compté 100 %.
+  botCount Int?
+
   @@map("SquadMatch")
 }
 
@@ -825,6 +829,10 @@ model SquadMember {
   longestKill     Float @default(0)
   teamKills       Int   @default(0)
   weaponsAcquired Int   @default(0)
+
+  /// Mises à terre subies, écrites à l'analyse de la télémétrie (indice Équipe de la Ligue). NULL : partie pas encore
+  /// analysée — jamais lu comme zéro.
+  knocksTaken Int?
 
   @@unique([squadMatchId, memberId])
   @@map("SquadMember")

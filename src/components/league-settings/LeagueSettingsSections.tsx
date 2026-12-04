@@ -1,11 +1,12 @@
 'use client'
 
-import { AlertTriangle, Minus, Plus } from 'lucide-react'
+import { AlertTriangle, Minus, Plus, Wand2 } from 'lucide-react'
 import { useId, useState, type ReactNode } from 'react'
 
+import { Switch } from '@/components/clan-lifecycle/LifecycleShared'
 import Pagination from '@/components/ui/Pagination'
 import RankCell from '@/components/ui/RankCell'
-import { LEAGUE_MATCH_TYPE_OPTIONS, type LeagueSettings } from '@/lib/clan-league'
+import { botRuleActive, LEAGUE_MATCH_TYPE_OPTIONS, PROPOSED_BOT_RULE, PROPOSED_TEAM_RULE, teamFactor, type LeagueSettings } from '@/lib/clan-league'
 import { LEAGUE_SETTINGS_BOUNDS, type LeaguePreview, type LeagueSettingsError } from '@/lib/league-settings'
 import { paginate } from '@/lib/pagination'
 import { PERIOD_LABELS, STANDARD_PERIODS, type StandardPeriod } from '@/lib/period'
@@ -147,9 +148,11 @@ const SHARE_STYLE = {
 
 /** Coefficient du placement qui donnerait 40 % du score moyen de la ligue (arrondi à 5) ; `null` sans données. */
 export function placementWeightFor40(league: LeaguePreview['draft']['league'], settings: LeagueSettings) {
-  if (league.matches === 0 || league.avgPlacementPoints <= 0) return null
-  const rest = league.avgDamage * settings.damageWeight + league.avgKills * settings.killWeight + league.avgKnocks * settings.knockWeight
-  return Math.max(0, Math.round((0.4 * rest) / (0.6 * league.avgPlacementPoints) / 5) * 5)
+  // Moyennes comptées (parties à bots réduites) : celles dont la part du placement est affichée juste au-dessus.
+  const { scored } = league
+  if (league.matches === 0 || scored.avgPlacementPoints <= 0) return null
+  const rest = scored.avgDamage * settings.damageWeight + scored.avgKills * settings.killWeight + scored.avgKnocks * settings.knockWeight
+  return Math.max(0, Math.round((0.4 * rest) / (0.6 * scored.avgPlacementPoints) / 5) * 5)
 }
 
 export function WeightsCard({
@@ -234,6 +237,87 @@ export function PriorCard({ priorMatches, error, onChange }: { priorMatches: num
           ))}
         </ul>
       ) : null}
+    </Card>
+  )
+}
+
+// ── Bots et équipe ──────────────────────────────────────────────────────────────────────────────
+
+const twoDecimals = new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+/** Bouton « valeurs proposées » d'une carte (docs/TODO/score-bots-equipe.md), caché quand elles y sont déjà. */
+function ProposalButton({ settings, proposal, onChange, testId }: { settings: LeagueSettings; proposal: Partial<LeagueSettings>; onChange: (changes: Partial<LeagueSettings>) => void; testId: string }) {
+  const applied = (Object.keys(proposal) as Array<keyof LeagueSettings>).every((key) => settings[key] === proposal[key])
+  if (applied) return null
+  return (
+    <button type="button" className="app-btn app-btn--secondary app-btn--sm gap-1.5 self-start" onClick={() => onChange(proposal)} data-testid={testId}>
+      <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+      Valeurs proposées
+    </button>
+  )
+}
+
+export function BotsCard({ settings, errors, onChange }: { settings: LeagueSettings; errors: FieldErrors; onChange: (changes: Partial<LeagueSettings>) => void }) {
+  const tiers = [
+    { label: `Moins de ${shown(settings.botLowMin) || '?'} bots`, percent: 100 },
+    { label: `${shown(settings.botLowMin) || '?'} à ${Number.isFinite(settings.botHighMin) ? settings.botHighMin - 1 : '?'} bots`, percent: settings.botLowPercent },
+    { label: `${shown(settings.botHighMin) || '?'} bots et plus`, percent: settings.botHighPercent },
+  ]
+  return (
+    <Card id="league-bots-title" title="Parties pleines de bots" meta="Plus il y a de bots, moins la partie compte. Parties normales seulement.">
+      <div className="grid grid-cols-2 gap-3">
+        <NumberField label="Premier palier (bots)" value={settings.botLowMin} onChange={(value) => onChange({ botLowMin: value })} error={errors.botLowMin} testId="bot-low-min" />
+        <NumberField label="Compte pour (%)" value={settings.botLowPercent} onChange={(value) => onChange({ botLowPercent: value })} error={errors.botLowPercent} testId="bot-low-percent" />
+        <NumberField label="Second palier (bots)" value={settings.botHighMin} onChange={(value) => onChange({ botHighMin: value })} error={errors.botHighMin} testId="bot-high-min" />
+        <NumberField label="Compte pour (%)" value={settings.botHighPercent} onChange={(value) => onChange({ botHighPercent: value })} error={errors.botHighPercent} testId="bot-high-percent" />
+      </div>
+      <ul className="grid grid-cols-3 gap-2" aria-label="Part comptée d’une partie">
+        {tiers.map((tier, index) => (
+          <li key={index} className="app-panel-muted flex flex-col px-3 py-2">
+            <span className="text-[11px] text-gray-500">{tier.label}</span>
+            <b className="t-num text-[13px] text-gray-900">{Number.isFinite(tier.percent) ? `${tier.percent} %` : '?'}</b>
+          </li>
+        ))}
+      </ul>
+      <p className="text-[13px] text-gray-700" data-testid="bots-status">
+        {botRuleActive(settings)
+          ? 'Règle ouverte. Si le nombre de bots n’est pas connu, la partie compte en entier.'
+          : 'Règle éteinte : toutes les parties comptent en entier.'}
+      </p>
+      <ProposalButton settings={settings} proposal={PROPOSED_BOT_RULE} onChange={onChange} testId="bots-proposal" />
+    </Card>
+  )
+}
+
+export function TeamCard({ settings, errors, onChange }: { settings: LeagueSettings; errors: FieldErrors; onChange: (changes: Partial<LeagueSettings>) => void }) {
+  const effect = Number.isFinite(settings.teamAmplitude) ? settings.teamAmplitude : 0
+  const status = !settings.teamEnabled
+    ? 'Catégorie fermée : rien n’est affiché, le Power score ne change pas.'
+    : effect === 0
+      ? 'Catégorie affichée, sans effet sur le Power score.'
+      : `Catégorie affichée, Power score multiplié par ${twoDecimals.format(teamFactor(0, settings))} à ${twoDecimals.format(teamFactor(100, settings))}.`
+  return (
+    <Card id="league-team-title" title="Esprit d’équipe" meta="Note de 0 à 100 par rapport aux autres clans ; 50 = la moyenne.">
+      <div className="flex items-center justify-between gap-3">
+        <span id="league-team-switch" className="text-[13px] font-semibold text-gray-700">Afficher la catégorie « Équipe »</span>
+        <Switch checked={settings.teamEnabled} onChange={(teamEnabled) => onChange({ teamEnabled })} labelledBy="league-team-switch" testId="team-enabled" />
+      </div>
+      <NumberField
+        label="Effet sur le Power score (± %)"
+        value={settings.teamAmplitude}
+        onChange={(value) => onChange({ teamAmplitude: value })}
+        error={errors.teamAmplitude}
+        hint="10 : de − 10 % (note 0) à + 10 % (note 100). 0 : aucun effet."
+        testId="team-amplitude"
+      />
+      <span className="t-label">Poids de chaque mesure</span>
+      <div className="grid grid-cols-3 gap-3">
+        <NumberField label="Places" value={settings.teamSeatsWeight} onChange={(value) => onChange({ teamSeatsWeight: value })} error={errors.teamSeatsWeight} testId="team-seats-weight" />
+        <NumberField label="Réanimations" value={settings.teamReviveWeight} onChange={(value) => onChange({ teamReviveWeight: value })} error={errors.teamReviveWeight} testId="team-revive-weight" />
+        <NumberField label="Assistances" value={settings.teamAssistWeight} onChange={(value) => onChange({ teamAssistWeight: value })} error={errors.teamAssistWeight} testId="team-assist-weight" />
+      </div>
+      <p className="text-[13px] text-gray-700" data-testid="team-status">{status}</p>
+      <ProposalButton settings={settings} proposal={PROPOSED_TEAM_RULE} onChange={onChange} testId="team-proposal" />
     </Card>
   )
 }

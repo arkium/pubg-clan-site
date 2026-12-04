@@ -771,6 +771,26 @@ describe('getLeagueStanding', () => {
     })
   })
 
+  it('bots et équipe : absents tant que les règles sont fermées, expliqués quand elles sont ouvertes', async () => {
+    mocks.getClanLeague.mockResolvedValue(league([standing(292, 1, '47R')]))
+    const closed = (await run('getLeagueStanding', { period: 'week' })) as { clan: object; note: string }
+    expect(closed.clan).not.toHaveProperty('teamIndex')
+    expect(closed.clan).not.toHaveProperty('botHeavyMatchesPercent')
+    expect(closed.note).not.toContain('bots')
+    resetCoachLeagueCache()
+
+    const entry = { ...standing(292, 1, '47R'), team: { index: 63.4, seats: 0.72, reviveRate: 0.655, assistsPerKill: null }, easyShare: 0.124 }
+    const payload = league([entry])
+    mocks.getClanLeague.mockResolvedValue({
+      ...payload,
+      scoring: { ...payload.scoring, settings: { botLowMin: 20, botLowPercent: 60, botHighMin: 40, botHighPercent: 50, teamEnabled: true, teamAmplitude: 10 } },
+    })
+    const opened = (await run('getLeagueStanding', { period: 'week' })) as { clan: object; note: string }
+    expect(opened.clan).toMatchObject({ teamIndex: 63, teamSeatsPercent: 72, revivesPerKnockTaken: 0.66, assistsPerKill: null, botHeavyMatchesPercent: 12 })
+    expect(opened.note).toContain('compte pour 60 % du score, 50 % à partir de 40')
+    expect(opened.note).toContain('± 10 %')
+  })
+
   it('garde la Ligue en cache cinq minutes, période par période', async () => {
     mocks.getClanLeague.mockResolvedValue(league([standing(292, 1, '47R')]))
     await run('getLeagueStanding', { period: 'week' })

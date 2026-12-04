@@ -97,6 +97,43 @@ test.describe('SuperUser', () => {
     await expect(page.getByTestId('prior-matches')).toHaveValue('20')
   })
 
+  test('bots : règle éteinte par défaut, valeurs proposées en un clic, aperçu et enregistrement', async ({ api, page }) => {
+    const calls = mockLeagueSettings(api)
+    await page.goto('/settings/league')
+    await expect(page.getByTestId('bots-status')).toContainText('Règle éteinte')
+    await page.getByTestId('bots-proposal').click()
+    await expect(page.getByTestId('bots-status')).toContainText('Règle ouverte')
+    await expect(page.getByTestId('bots-proposal')).toHaveCount(0)
+    await expect(page.getByRole('list', { name: 'Part comptée d’une partie' })).toContainText('20 à 39 bots')
+    await expect(page.getByTestId('league-settings-dirty')).toContainText('part comptée au premier palier (%) : 100 → 60')
+    await expect.poll(() => calls.previews.at(-1)?.botHighPercent).toBe(50)
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await toolbar(page).getByRole('button', { name: 'Enregistrer' }).click()
+    await expect(page.getByTestId('league-settings-saved')).toContainText('2 modifications')
+    expect(calls.saves[0]).toMatchObject({ botLowMin: 20, botLowPercent: 60, botHighMin: 40, botHighPercent: 50, teamEnabled: false, teamAmplitude: 0 })
+  })
+
+  test('équipe : catégorie fermée par défaut, ouverte seule puis avec son effet', async ({ api, page }) => {
+    const calls = mockLeagueSettings(api)
+    await page.goto('/settings/league')
+    await expect(page.getByTestId('team-status')).toContainText('Catégorie fermée')
+    await page.getByRole('switch', { name: 'Afficher la catégorie « Équipe »' }).click()
+    await expect(page.getByTestId('team-status')).toContainText('sans effet sur le Power score')
+    await expect(page.getByTestId('league-settings-dirty')).toContainText('catégorie Équipe : ouverte')
+    await page.getByTestId('team-proposal').click()
+    await expect(page.getByTestId('team-status')).toContainText('multiplié par 0,90 à 1,10')
+    await expect.poll(() => calls.previews.at(-1)?.teamAmplitude).toBe(10)
+  })
+
+  test('paliers de bots incohérents : erreur sous le champ, enregistrement bloqué', async ({ api, page }) => {
+    mockLeagueSettings(api)
+    await page.goto('/settings/league')
+    await setField(page, 'bot-high-min', '15')
+    await expect(page.getByText('le second palier de bots doit être plus haut que le premier')).toBeVisible()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await expect(toolbar(page).getByRole('button', { name: 'Enregistrer' })).toBeDisabled()
+  })
+
   test('aucun défilement horizontal', async ({ api, page }) => {
     mockLeagueSettings(api)
     await page.goto('/settings/league')

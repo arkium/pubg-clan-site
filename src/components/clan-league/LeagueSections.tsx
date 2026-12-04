@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { Calculator, ChevronDown, CircleDashed, Crosshair, Flame, HandFist, Hourglass, Info, Rocket, ShieldCheck, Swords, TrendingDown, TrendingUp, type LucideIcon } from 'lucide-react'
+import { Bot, Calculator, ChevronDown, CircleDashed, Crosshair, Flame, HandFist, HeartHandshake, Hourglass, Info, Rocket, ShieldCheck, Swords, TrendingDown, TrendingUp, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import ClanTag from '@/components/ui/ClanTag'
@@ -20,7 +20,7 @@ import {
   type LeagueQualifier,
   type LeagueSettings,
 } from '@/lib/clan-league'
-import { LEAGUE_FORMULA_TITLES } from '@/lib/clan-league-findings'
+import { botRuleParagraphs, leagueFormulaHeadings, teamRuleParagraphs, type LeagueFormulaId } from '@/lib/clan-league-findings'
 import type { LeagueEntry } from '@/lib/clan-league-service'
 
 /**
@@ -34,6 +34,7 @@ export type RankedEntry = LeagueEntry & { position: number }
 
 const integer = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 })
 const oneDecimal = new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+const twoDecimals = new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const WEEKDAY = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', timeZone: 'UTC' })
 
 const clanHref = (clanId: number) => `/clans/${clanId}/overview`
@@ -243,6 +244,36 @@ export function LeagueTitles({ titles, periodOf }: { titles: Titles; periodOf: s
 
 const MINE_BADGE = 'shrink-0 rounded-[5px] bg-[var(--theme-ui-accent-soft)] px-1.5 py-px text-[11px] font-extrabold text-[var(--theme-ui-accent-text)]'
 
+/** Colonnes de droite d'une ligne : volume et activité, ou les trois mesures de la note quand on classe par Équipe. */
+function rowStats(entry: RankedEntry, criterion: LeagueCriterion) {
+  const stats: Array<{ key: string; text: string; title?: string; className?: string; testId?: string }> = []
+  const matches = `${entry.matches} parties`
+  if (criterion === 'team' && entry.team) {
+    const { seats, reviveRate, assistsPerKill } = entry.team
+    // Trois mesures à loger : sur tablette, le nombre de parties leur laisse la place.
+    stats.push({ key: 'matches', text: matches, className: 'hidden lg:inline' })
+    if (seats !== null) stats.push({ key: 'seats', text: `${integer.format(seats * 100)} % des places`, title: 'Places de l’équipe tenues par des membres du clan' })
+    if (reviveRate !== null) stats.push({ key: 'revives', text: `${twoDecimals.format(reviveRate)} réanim. / chute`, title: 'Réanimations pour chaque mise à terre' })
+    if (assistsPerKill !== null) stats.push({ key: 'assists', text: `${twoDecimals.format(assistsPerKill)} assistance / kill`, title: 'Assistances pour chaque kill' })
+    return stats
+  }
+  stats.push({ key: 'matches', text: matches })
+  // Jamais « pénalité » : un constat sur les adversaires, affiché seulement quand la règle des bots est ouverte.
+  if (criterion === 'power' && entry.easyShare) {
+    stats.push({
+      key: 'bots',
+      text: `${integer.format(entry.easyShare * 100)} % pleines de bots`,
+      title: 'Parties pleines de bots : elles comptent moins dans le score',
+      testId: 'league-easy-share',
+    })
+  }
+  stats.push(
+    { key: 'winRate', text: `${oneDecimal.format(entry.winRate * 100)} % WR` },
+    { key: 'active', text: `${entry.activeMembers} actif${entry.activeMembers > 1 ? 's' : ''}` }
+  )
+  return stats
+}
+
 function LeagueRow({ entry, ranked, criterion, mine, showMovement, top, barColor, dimmed, access }: {
   access: ClanAccess
   entry: RankedEntry
@@ -289,9 +320,9 @@ function LeagueRow({ entry, ranked, criterion, mine, showMovement, top, barColor
           </span>
         </span>
         <span className="t-num hidden gap-[18px] whitespace-nowrap text-xs text-gray-500 sm:flex">
-          <span>{entry.matches} parties</span>
-          <span>{oneDecimal.format(entry.winRate * 100)} % WR</span>
-          <span>{entry.activeMembers} actif{entry.activeMembers > 1 ? 's' : ''}</span>
+          {rowStats(entry, criterion).map((stat) => (
+            <span key={stat.key} title={stat.title} className={stat.className} data-testid={stat.testId}>{stat.text}</span>
+          ))}
         </span>
         <span className="t-num w-14 shrink-0 text-right text-[15px] font-extrabold sm:w-[72px]">{meta.format(value)}</span>
       </ClanLink>
@@ -471,18 +502,38 @@ export function LeagueRanking({
  * Explication lue dans les réglages en vigueur (`scoring.settings`) et la période choisie : elle suit ce que le SuperUser
  * a réglé. Contenu de la barre « Comment c'est calculé ? » de la page (`CalculationHelp`), une fois le classement chargé.
  */
-export function PowerScoreExplanation({ scoring }: { scoring: { minMatches: number; settings: LeagueSettings; league: LeagueAverage } }) {
+export function PowerScoreExplanation({
+  scoring,
+  matchType,
+}: {
+  scoring: { minMatches: number; settings: LeagueSettings; league: LeagueAverage }
+  /** La règle des bots n'est expliquée que pour Normal, seul type où elle s'applique. */
+  matchType: LeagueMatchType
+}) {
   const { settings } = scoring
+  const headings = new Map(leagueFormulaHeadings(settings, matchType).map((heading) => [heading.id, heading]))
+  const card = (id: LeagueFormulaId, Icon: LucideIcon, body: ReactNode) => {
+    const heading = headings.get(id)
+    if (!heading) return null
+    return (
+      <div className={`app-panel-muted app-help-bar-row ${heading.wide ? 'app-help-bar-row--wide' : ''}`.trim()}>
+        <h3 className="app-help-bar-card-title">
+          <Icon className="h-4 w-4 shrink-0 text-[var(--theme-ui-accent-text)]" aria-hidden="true" />
+          <span>{heading.title}</span>
+        </h3>
+        <div className="app-help-bar-card-body">{body}</div>
+      </div>
+    )
+  }
+  const sentences = (paragraphs: string[]) => paragraphs.map((paragraph) => <p key={paragraph}>{paragraph}</p>)
   const scale = settings.placementPoints.map((points, index) => `${index + 1}${index === 0 ? 'er' : 'e'} ${points}`).join(' · ')
   const weight = (value: number) => integer.format(value)
   return (
     <div className="app-help-bar-rows" data-testid="power-score-explanation">
-      <div className="app-panel-muted app-help-bar-row app-help-bar-row--wide">
-        <h3 className="app-help-bar-card-title">
-          <Calculator className="h-4 w-4 shrink-0 text-[var(--theme-ui-accent-text)]" aria-hidden="true" />
-          <span>{LEAGUE_FORMULA_TITLES.raw}</span>
-        </h3>
-        <div className="app-help-bar-card-body">
+      {card(
+        'raw',
+        Calculator,
+        <>
           <p>Du clan, moyennes par partie (membres actifs uniquement) :</p>
           <code className="app-panel self-start px-3 py-1.5 font-mono text-[13px] font-semibold text-gray-900">
             points de placement × {weight(settings.placementWeight)} + dégâts{settings.damageWeight !== 1 ? ` × ${oneDecimal.format(settings.damageWeight)}` : ''} + kills ×{' '}
@@ -491,35 +542,27 @@ export function PowerScoreExplanation({ scoring }: { scoring: { minMatches: numb
           <p className="text-gray-500">
             Points de placement : {scale} ; au-delà de la {settings.placementPoints.length}e, 0. Un top 2 rapporte, plus seulement la victoire.
           </p>
-        </div>
-      </div>
-
-      <div className="app-panel-muted app-help-bar-row">
-        <h3 className="app-help-bar-card-title">
-          <TrendingUp className="h-4 w-4 shrink-0 text-[var(--theme-ui-accent-text)]" aria-hidden="true" />
-          <span>{LEAGUE_FORMULA_TITLES.volume}</span>
-        </h3>
-        <div className="app-help-bar-card-body">
-          <p>
-            On ajoute <b>{settings.priorMatches} parties fictives</b> au niveau moyen de la ligue (score brut{' '}
-            <span className="t-num font-bold text-gray-900">{integer.format(scoring.league.rawScore)}</span> sur la période). Avec peu de parties,
-            le score reste proche de la moyenne ; plus un clan joue, plus son propre niveau pèse.
-          </p>
-        </div>
-      </div>
-
-      <div className="app-panel-muted app-help-bar-row">
-        <h3 className="app-help-bar-card-title">
-          <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--theme-ui-accent-text)]" aria-hidden="true" />
-          <span>{LEAGUE_FORMULA_TITLES.qualification}</span>
-        </h3>
-        <div className="app-help-bar-card-body">
-          <p>
-            Un clan est classé à partir de <b>{scoring.minMatches} parties</b> sur la période ; en dessous, il apparaît « En qualification ». Le
-            win rate reste affiché, il ne compte plus dans le score.
-          </p>
-        </div>
-      </div>
+        </>
+      )}
+      {card('bots', Bot, sentences(botRuleParagraphs(settings)))}
+      {card(
+        'volume',
+        TrendingUp,
+        <p>
+          On ajoute <b>{settings.priorMatches} parties fictives</b> au niveau moyen de la ligue (score brut{' '}
+          <span className="t-num font-bold text-gray-900">{integer.format(scoring.league.rawScore)}</span> sur la période). Avec peu de parties,
+          le score reste proche de la moyenne ; plus un clan joue, plus son propre niveau pèse.
+        </p>
+      )}
+      {card('team', HeartHandshake, sentences(teamRuleParagraphs(settings)))}
+      {card(
+        'qualification',
+        ShieldCheck,
+        <p>
+          Un clan est classé à partir de <b>{scoring.minMatches} parties</b> sur la période ; en dessous, il apparaît « En qualification ». Le
+          win rate reste affiché, il ne compte plus dans le score.
+        </p>
+      )}
     </div>
   )
 }

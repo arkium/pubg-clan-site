@@ -360,6 +360,12 @@ PUBG, cache 5 min) et comparateur — [joueurs.md](docs/features/joueurs.md). Se
 distance sont des **centiles entre tous les clans** : ne pas les confondre avec le style de jeu d'un joueur, relatif au
 meilleur de son clan (`MemberTelemetryStats`).
 
+**Ligue — bots et équipe** (2026-12-03, [ligue-clans.md](docs/features/ligue-clans.md) §1 ter) : deux règles du Power
+score **neutres par défaut**, ouvertes par le SuperUser sur /settings/league. Toute la formule vit dans
+`src/lib/clan-league.ts` ; avec les réglages par défaut, le résultat doit rester strictement identique (test). Données :
+`SquadMatch.botCount` et `SquadMember.knocksTaken`, `NULL` = inconnu, **jamais lu comme zéro**. Textes du calcul :
+`clan-league-findings.ts` seul (page Ligue et Méthodologie). Ne jamais écrire « pénalité » dans une page.
+
 **Zones d'impact** (2026-10-30, [zones-d-impact.md](docs/TODO/zones-d-impact.md)) : les zones de période (tête,
 torse, bassin, bras, jambes par semaine, mois, « tous ») se lisent dans `MemberBodyZoneStats`, écrite par la passe
 d'agrégats ; le clan = somme de ses membres actifs à la lecture. **Jamais `memberStats` dans une page** (blob

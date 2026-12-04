@@ -102,9 +102,9 @@ export function mockPlayers(api: ApiMock) {
     }))
 }
 
-export function mockClansLeaderboard(api: ApiMock) {
+export function mockClansLeaderboard(api: ApiMock, options: { rulesOpen?: boolean } = {}) {
   api.on('GET', '/api/clans-leaderboard', (url) => ({
-    body: clansLeaderboardResponse(periodOf(url), parseLeagueMatchType(url.searchParams.get('matchType'))),
+    body: clansLeaderboardResponse(periodOf(url), parseLeagueMatchType(url.searchParams.get('matchType')), options.rulesOpen),
   }))
 }
 

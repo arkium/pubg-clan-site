@@ -25,6 +25,7 @@ export type LobbyMatch = {
   mapName?: string
   matchType?: string
   gameMode?: string
+  botCount?: number | null
 }
 export type LobbySquadMember = {
   squadMatchId: string
@@ -34,15 +35,18 @@ export type LobbySquadMember = {
   damage?: number
   knockouts?: number
   timeSurvived?: number
+  assists?: number
+  revives?: number
+  knocksTaken?: number | null
 }
 
 const SCHEMA = `
   CREATE TABLE Clan (id INTEGER PRIMARY KEY, name TEXT, tag TEXT, isActive INTEGER, pubgClanId TEXT, isSystem INTEGER);
   CREATE TABLE ClanMember (id INTEGER PRIMARY KEY, clanId INTEGER, isActive INTEGER, joinStatus TEXT, displayName TEXT);
   CREATE TABLE SquadMatch (id TEXT PRIMARY KEY, pubgMatchId TEXT, gameMode TEXT, matchType TEXT, mapName TEXT, placement INTEGER,
-    createdAt TEXT, totalKills INTEGER, totalDamage REAL, totalAssists INTEGER, totalRevives INTEGER);
+    createdAt TEXT, totalKills INTEGER, totalDamage REAL, totalAssists INTEGER, totalRevives INTEGER, botCount INTEGER);
   CREATE TABLE SquadMember (id TEXT PRIMARY KEY, squadMatchId TEXT, memberId INTEGER, placement INTEGER, kills INTEGER,
-    damage REAL, knockouts INTEGER, assists INTEGER, revives INTEGER, timeSurvived INTEGER);
+    damage REAL, knockouts INTEGER, assists INTEGER, revives INTEGER, timeSurvived INTEGER, knocksTaken INTEGER);
 `
 
 /** Les dates partent en ISO (ordre lexical = ordre chronologique), les booléens en 0 / 1, comme MySQL les lit. */
@@ -77,11 +81,11 @@ export function createSquadLobbyDb(input: {
     input.members.map((member) => [member.id, member.clanId, member.isActive ?? true, member.joinStatus ?? 'active', member.displayName ?? `Joueur ${member.id}`])
   )
   insert(
-    'INSERT INTO SquadMatch VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0)',
-    input.matches.map((match) => [match.id, `pubg-${match.id}`, match.gameMode ?? 'squad', match.matchType ?? 'official', match.mapName ?? 'Baltic_Main', match.placement, match.createdAt])
+    'INSERT INTO SquadMatch VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?)',
+    input.matches.map((match) => [match.id, `pubg-${match.id}`, match.gameMode ?? 'squad', match.matchType ?? 'official', match.mapName ?? 'Baltic_Main', match.placement, match.createdAt, match.botCount ?? null])
   )
   insert(
-    'INSERT INTO SquadMember VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?)',
+    'INSERT INTO SquadMember VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     input.squadMembers.map((entry, index) => [
       `sq${index}`,
       entry.squadMatchId,
@@ -90,7 +94,10 @@ export function createSquadLobbyDb(input: {
       entry.kills ?? 0,
       entry.damage ?? 0,
       entry.knockouts ?? 0,
+      entry.assists ?? 0,
+      entry.revives ?? 0,
       entry.timeSurvived ?? 0,
+      entry.knocksTaken ?? null,
     ])
   )
 

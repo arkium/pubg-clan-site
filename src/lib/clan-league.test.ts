@@ -2,20 +2,28 @@ import { describe, expect, it } from 'vitest'
 
 import {
   DEFAULT_LEAGUE_SETTINGS,
+  PROPOSED_BOT_RULE,
+  PROPOSED_TEAM_RULE,
+  botGamePercent,
+  botRuleActive,
   clanPowerScore,
   clanRawScore,
   feedBetween,
+  leagueCriteria,
   leagueFeed,
   leagueMatchTypeValues,
   leagueTableBetween,
   leagueTitles,
   leagueZones,
   parseLeagueMatchType,
+  percentileOf,
   placementPoints,
   rankByCriterion,
   scoreShares,
   standingsBetween,
   targetAhead,
+  teamCapacity,
+  teamFactor,
   type LeagueClan,
   type LeagueMatchRow,
   type LeagueSettings,
@@ -251,5 +259,174 @@ describe('titres', () => {
     expect(titles.climb).toEqual({ clanId: 2, name: 'Bravo', places: 2 })
     expect(leagueTitles(week, null).climb).toBeNull()
     expect(leagueTitles(standingsBetween(ROWS.slice(0, 3), clans, null, null, 1), null).damage).toBeNull()
+  })
+})
+
+describe('bots et équipe : neutres tant que le SuperUser ne les ouvre pas', () => {
+  /** Les mêmes parties, avec et sans les nouvelles données : rien ne doit changer avec les réglages par défaut. */
+  const enriched = ROWS.map((entry, index) => ({ ...entry, bots: 55, gameMode: 'squad-fpp', members: (index % 4) + 1, assists: index, revives: index, knocksTaken: index + 1 }))
+
+  it('scores, rangs et moyennes identiques au calcul d’avant, parties pleines de bots comprises', () => {
+    const before = leagueTableBetween(ROWS, clans, null, null, 1)
+    const after = leagueTableBetween(enriched, clans, null, null, 1)
+    expect(after).toEqual(before)
+    expect(after.league.scored).toEqual({
+      avgPlacementPoints: after.league.avgPlacementPoints,
+      avgDamage: after.league.avgDamage,
+      avgKills: after.league.avgKills,
+      avgKnocks: after.league.avgKnocks,
+    })
+    for (const standing of after.standings) {
+      expect(standing).toMatchObject({ team: null, easyShare: null })
+      expect(standing.powerScore).toBe(
+        (standing.matches * standing.rawScore + LEAGUE_PRIOR_MATCHES * after.league.rawScore) / (standing.matches + LEAGUE_PRIOR_MATCHES)
+      )
+    }
+  })
+
+  it('valeurs par défaut : 100 % partout, catégorie fermée, facteur 1', () => {
+    expect(botRuleActive(DEFAULT_LEAGUE_SETTINGS)).toBe(false)
+    expect([0, 19, 20, 40, 99, null].map((bots) => botGamePercent(bots))).toEqual([100, 100, 100, 100, 100, 100])
+    expect(teamFactor(100)).toBe(1)
+    expect(leagueCriteria(DEFAULT_LEAGUE_SETTINGS).map((entry) => entry.key)).toEqual(['power', 'placement', 'winRate', 'damage', 'kills', 'knocks'])
+    expect(leagueCriteria(undefined).some((entry) => entry.key === 'team')).toBe(false)
+  })
+})
+
+describe('parties pleines de bots', () => {
+  const settings = withSettings(PROPOSED_BOT_RULE)
+  const withBots = (rows: LeagueMatchRow[], bots: number | null) => rows.map((entry) => ({ ...entry, bots }))
+
+  it('paliers : moins de 20 bots ou inconnu 100 %, 20 à 39 60 %, 40 et plus 50 %', () => {
+    expect([null, undefined, 0, 19, 20, 39, 40, 90].map((bots) => botGamePercent(bots, settings))).toEqual([100, 100, 100, 100, 60, 60, 50, 50])
+    expect(botRuleActive(settings)).toBe(true)
+  })
+
+  it('une partie à 40 bots rapporte la moitié du score ; les moyennes affichées et les victoires restent entières', () => {
+    const rows = [...withBots(many(1, 6, 1, 800, 6, 4), 45), ...withBots(many(2, 6, 1, 800, 6, 4), 5)]
+    const { standings } = leagueTableBetween(rows, clans, null, null, 5, settings)
+    const [bravo, alpha] = standings
+    expect([bravo.name, alpha.name]).toEqual(['Bravo', 'Alpha'])
+    expect(alpha.rawScore).toBeCloseTo(bravo.rawScore / 2)
+    for (const key of ['wins', 'winRate', 'avgPlacementPoints', 'avgDamage', 'avgKills', 'avgKnocks'] as const) expect(alpha[key]).toBe(bravo[key])
+    expect([alpha.easyShare, bravo.easyShare]).toEqual([1, 0])
+  })
+
+  it('bots inconnus : partie comptée en entier, et pas de part de parties faciles', () => {
+    const { standings } = leagueTableBetween(withBots(many(1, 6, 1, 800), null), clans, null, null, 5, settings)
+    expect(standings[0].rawScore).toBe(10 * PLACEMENT_WEIGHT + 800)
+    expect(standings[0].easyShare).toBeNull()
+  })
+
+  it('part des parties faciles : seulement parmi celles dont les bots sont connus', () => {
+    const rows = [...withBots(many(1, 3, 1, 800), 30), ...withBots(many(1, 1, 1, 800), 3), ...withBots(many(1, 4, 1, 800), null)]
+    expect(leagueTableBetween(rows, clans, null, null, 5, settings).standings[0].easyShare).toBe(0.75)
+  })
+
+  it('le score moyen de la ligue est réduit de la même façon', () => {
+    const rows = [...withBots(many(1, 5, 1, 1000), 45), ...withBots(many(2, 5, 1, 1000), 0)]
+    const { league } = leagueTableBetween(rows, clans, null, null, 5, settings)
+    expect(league.avgDamage).toBe(1000)
+    expect(league.scored.avgDamage).toBe(750)
+    expect(league.rawScore).toBeCloseTo(0.75 * (10 * PLACEMENT_WEIGHT + 1000))
+  })
+})
+
+describe('esprit d’équipe', () => {
+  const settings = withSettings(PROPOSED_TEAM_RULE)
+  type Extra = { gameMode?: string; members?: number; assists?: number; revives?: number | null; knocksTaken?: number | null }
+  const team = (rows: LeagueMatchRow[], extra: Extra): LeagueMatchRow[] => rows.map((entry) => ({ ...entry, gameMode: 'squad-fpp', ...extra }))
+
+  it('places d’une équipe : duo 2, squad 4, rien en solo, TDM ou mode inconnu', () => {
+    expect(['duo', 'duo-fpp', 'squad', 'squad-fpp', 'esports-squad-fpp', 'solo', 'tdm', null, undefined].map(teamCapacity)).toEqual([2, 2, 4, 4, 4, null, null, null, null])
+  })
+
+  it('note de 0 à 100 : 0 le plus bas, 100 le plus haut, à égalité la même, 50 sans comparaison possible', () => {
+    expect([1, 2, 3].map((value) => percentileOf(value, [1, 2, 3]))).toEqual([0, 50, 100])
+    expect(percentileOf(2, [2, 2, 5])).toBe(25)
+    expect(percentileOf(3, [3, null])).toBe(50)
+    expect(percentileOf(null, [1, 2])).toBe(50)
+  })
+
+  it('un duo de deux membres vaut un squad au complet', () => {
+    const rows = [...team(many(1, 40, 5, 400), { gameMode: 'duo-fpp', members: 2 }), ...team(many(2, 40, 5, 400), { members: 4 }), ...team(many(3, 40, 5, 400), { members: 2 })]
+    const { standings } = leagueTableBetween(rows, clans, null, null, 5, settings)
+    const of = (name: string) => standings.find((entry) => entry.name === name)!.team!
+    expect([of('Alpha').seats, of('Bravo').seats, of('Charlie').seats]).toEqual([1, 1, 0.5])
+    expect(of('Alpha').index).toBe(of('Bravo').index)
+    expect(of('Charlie').index).toBeLessThan(of('Alpha').index)
+  })
+
+  it('deux équipes du clan dans la même partie : jamais plus qu’une équipe complète', () => {
+    const { standings } = leagueTableBetween(team(many(1, 5, 5, 400), { members: 7 }), clans, null, null, 5, settings)
+    expect(standings[0].team!.seats).toBe(1)
+  })
+
+  it('réanimations : seules les parties analysées comptent, sans chute ni kill la mesure reste neutre', () => {
+    const rows = [
+      ...team(many(1, 5, 5, 400, 2), { members: 4, revives: 3, knocksTaken: 4, assists: 1 }),
+      ...team(many(1, 5, 5, 400, 2), { members: 4, revives: null, knocksTaken: null, assists: 1 }),
+      ...team(many(2, 10, 5, 400, 0), { members: 4, revives: 0, knocksTaken: 0, assists: 0 }),
+    ]
+    const { standings } = leagueTableBetween(rows, clans, null, null, 5, settings)
+    expect(standings.find((entry) => entry.name === 'Alpha')!.team).toMatchObject({ reviveRate: 0.75, assistsPerKill: 0.5 })
+    expect(standings.find((entry) => entry.name === 'Bravo')!.team).toMatchObject({ reviveRate: null, assistsPerKill: null, index: 50 })
+  })
+
+  it('peu de parties : l’indice reste près de 50 ; beaucoup : il s’en éloigne', () => {
+    const at = (count: number) => {
+      const rows = [...team(many(1, count, 5, 400, 2), { members: 4, assists: 2 }), ...team(many(2, count, 5, 400, 2), { members: 1, assists: 0 })]
+      return leagueTableBetween(rows, clans, null, null, 5, settings).standings.find((entry) => entry.name === 'Alpha')!.team!.index
+    }
+    expect(at(5)).toBeGreaterThan(50)
+    expect(at(5)).toBeLessThan(60)
+    expect(at(100)).toBeGreaterThan(75)
+  })
+
+  it('facteur : 0,90 à l’indice 0, 1 à 50, 1,10 à 100 ; 1 si l’effet est à zéro', () => {
+    expect([0, 50, 100].map((index) => teamFactor(index, settings))).toEqual([0.9, 1, 1.1])
+    expect(teamFactor(100, { teamEnabled: true, teamAmplitude: 0 })).toBe(1)
+    expect(teamFactor(100, { teamEnabled: false, teamAmplitude: 10 })).toBe(1)
+    expect(teamFactor(null, settings)).toBe(1)
+  })
+
+  it('à niveau égal, le clan qui joue ensemble passe devant ; le score brut ne change pas', () => {
+    const rows = [...team(many(1, 30, 5, 400, 2), { members: 1 }), ...team(many(2, 30, 5, 400, 2), { members: 4 })]
+    const { standings, league } = leagueTableBetween(rows, clans, null, null, 5, settings)
+    expect(standings.map((entry) => entry.name)).toEqual(['Bravo', 'Alpha'])
+    expect(standings[0].rawScore).toBe(standings[1].rawScore)
+    expect(standings[0].powerScore).toBeCloseTo(league.rawScore * teamFactor(standings[0].team!.index, settings))
+  })
+
+  it('catégorie ouverte sans effet : l’indice s’affiche, le Power score reste le même', () => {
+    const rows = [...team(many(1, 30, 5, 400, 2), { members: 1 }), ...team(many(2, 30, 5, 400, 2), { members: 4 })]
+    const open = leagueTableBetween(rows, clans, null, null, 5, withSettings({ teamEnabled: true, teamAmplitude: 0 }))
+    const closed = leagueTableBetween(rows, clans, null, null, 5)
+    expect(open.standings.map((entry) => entry.powerScore)).toEqual(closed.standings.map((entry) => entry.powerScore))
+    expect(open.standings.every((entry) => entry.team !== null)).toBe(true)
+  })
+
+  it('catégorie « Équipe » : proposée en dernier quand elle est ouverte, classe par l’indice', () => {
+    expect(leagueCriteria(settings).at(-1)).toMatchObject({ key: 'team', label: 'Équipe' })
+    const rows = [...team(many(1, 30, 1, 900, 9), { members: 1 }), ...team(many(2, 30, 15, 100, 1), { members: 4, assists: 1 })]
+    const { standings } = leagueTableBetween(rows, clans, null, null, 5, settings)
+    expect(standings[0].name).toBe('Alpha')
+    expect(rankByCriterion(standings, 'team').map((entry) => entry.name)).toEqual(['Bravo', 'Alpha'])
+  })
+
+  it('aucun poids d’équipe (réglage abîmé) : indice neutre, jamais une division par zéro', () => {
+    const broken = withSettings({ ...PROPOSED_TEAM_RULE, teamSeatsWeight: 0, teamReviveWeight: 0, teamAssistWeight: 0 })
+    const { standings } = leagueTableBetween(team(many(1, 5, 5, 400), { members: 4 }), clans, null, null, 5, broken)
+    expect(standings[0].team!.index).toBe(50)
+  })
+
+  it('bots et équipe ensemble : les deux s’appliquent, l’un après l’autre', () => {
+    const both = withSettings({ ...PROPOSED_BOT_RULE, ...PROPOSED_TEAM_RULE })
+    const rows = [...team(many(1, 30, 1, 800), { members: 4 }).map((entry) => ({ ...entry, bots: 60 })), ...team(many(2, 30, 1, 800), { members: 1 }).map((entry) => ({ ...entry, bots: 0 }))]
+    const { standings, league } = leagueTableBetween(rows, clans, null, null, 5, both)
+    const alpha = standings.find((entry) => entry.name === 'Alpha')!
+    expect(alpha.rawScore).toBeCloseTo(0.5 * (10 * PLACEMENT_WEIGHT + 800))
+    const weighted = (30 * alpha.rawScore + both.priorMatches * league.rawScore) / (30 + both.priorMatches)
+    expect(alpha.powerScore).toBeCloseTo(weighted * teamFactor(alpha.team!.index, both))
   })
 })

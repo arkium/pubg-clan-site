@@ -130,7 +130,8 @@ La session stocke `activeMemberId` pour savoir quel profil de joueur est actif q
 
 - `Match` : un enregistrement par membre par match PUBG. Représente les stats brutes récupérées depuis l'API PUBG. Inclut les matchs solos et en équipe.
 - `SquadMatch` : représente un match où plusieurs membres du clan ont joué ensemble. Créé par le service de détection d'équipe (`src/lib/squad-detector.ts`).
-- `SquadMember` : participations individuelles dans un `SquadMatch`. Champs plus riches que `Match` : `timeSurvived`, `rideDistance`, `walkDistance`, `swimDistance`, `boosts`, `heals`, `vehicleDestroys`, `roadKills`, `longestKill`, `teamKills`, `weaponsAcquired`.
+- `SquadMember` : participations individuelles dans un `SquadMatch`. Champs plus riches que `Match` : `timeSurvived`, `rideDistance`, `walkDistance`, `swimDistance`, `boosts`, `heals`, `vehicleDestroys`, `roadKills`, `longestKill`, `teamKills`, `weaponsAcquired`, `knocksTaken` (mises à terre subies, `NULL` tant que la télémétrie n'est pas analysée).
+- `SquadMatch.botCount` : bots du lobby, écrits à l'import ; `NULL` = inconnu ([ligue-clans.md](../features/ligue-clans.md) §1 ter).
 
 ### SquadMatchTelemetry
 

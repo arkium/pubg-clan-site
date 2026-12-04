@@ -1,19 +1,21 @@
-import { Calculator, ShieldCheck, Sparkles, TrendingUp, Trophy, type LucideIcon } from 'lucide-react'
+import { Bot, Calculator, HeartHandshake, ShieldCheck, Sparkles, TrendingUp, Trophy, type LucideIcon } from 'lucide-react'
 import Link from 'next/link'
 import { cache } from 'react'
 
 import JsonLd from '@/components/seo/JsonLd'
 import RankCell from '@/components/ui/RankCell'
-import { leagueFindings, type LeagueFormulaStep } from '@/lib/clan-league-findings'
+import { leagueFindings, type LeagueFormulaId } from '@/lib/clan-league-findings'
 import { getClanLeague } from '@/lib/clan-league-service'
 import { siteUrl } from '@/lib/seo/page-seo'
 import { itemListJsonLd, toJsonLd } from '@/lib/seo/structured-data'
 
 const ICON = 'h-4 w-4 shrink-0 text-[var(--theme-ui-accent-text)]'
 /** Mêmes icônes que `PowerScoreExplanation` ; le score brut, qui porte la formule, prend toute la largeur. */
-const FORMULA_STEP_ICONS: Record<LeagueFormulaStep['id'], LucideIcon> = {
+const FORMULA_STEP_ICONS: Record<LeagueFormulaId, LucideIcon> = {
   raw: Calculator,
+  bots: Bot,
   volume: TrendingUp,
+  team: HeartHandshake,
   qualification: ShieldCheck,
 }
 
@@ -111,7 +113,7 @@ export async function LeagueFormula() {
       {findings.formula.map((step) => {
         const Icon = FORMULA_STEP_ICONS[step.id]
         return (
-          <div key={step.id} className={`app-panel-muted app-help-bar-row ${step.id === 'raw' ? 'app-help-bar-row--wide' : ''}`.trim()}>
+          <div key={step.id} className={`app-panel-muted app-help-bar-row ${step.wide ? 'app-help-bar-row--wide' : ''}`.trim()}>
             <h3 className="app-help-bar-card-title">
               <Icon className={ICON} aria-hidden="true" />
               <span>{step.title}</span>

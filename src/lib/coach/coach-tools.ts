@@ -13,7 +13,7 @@ import { CAREER_GROUPS, careerHeadline, careerRefresh, computeCareerGroups, type
 import { CLAN_PLACEMENT_MEMBER_SELECT, clanPlacementMemberWhere, clanPlacementOf, playerTeamOf } from '@/lib/clan-placement'
 import { DROP_PRESSURE_LEVELS, type DropPressureLevel } from '@/lib/drop-zone-pressure'
 import { jumpProfile, levelOfAverage, locationForPoint, mapsByJumps, memberJumpSummaries, spotStats, type LandingPoint } from '@/lib/drop-zones-view'
-import { LEAGUE_MATCH_TYPE_OPTIONS, leagueMatchTypeOption, leagueMatchTypeValues, parseLeagueMatchType } from '@/lib/clan-league'
+import { botRuleActive, LEAGUE_MATCH_TYPE_OPTIONS, leagueMatchTypeOption, leagueMatchTypeValues, parseLeagueMatchType } from '@/lib/clan-league'
 import { getClanLeague, type LeagueEntry } from '@/lib/clan-league-service'
 import { loadClanMapStats } from '@/lib/clan-map-stats-service'
 import type { CoachToolCall, CoachToolDeclaration } from '@/lib/coach/coach-provider'
@@ -261,7 +261,7 @@ export const COACH_TOOL_DECLARATIONS: CoachToolDeclaration[] = [
   {
     name: 'getLeagueStanding',
     description:
-      "Position du clan dans la Ligue des clans (Power score, parties officielles) : rang, score, rang précédent, clans juste devant et juste derrière, moyennes de la ligue — ou les parties manquantes pour être classé.",
+      "Position du clan dans la Ligue des clans (Power score, parties officielles) : rang, score, rang précédent, clans juste devant et juste derrière, moyennes de la ligue, indice Équipe et parties pleines de bots quand ces règles sont ouvertes — ou les parties manquantes pour être classé.",
     parameters: {
       type: 'object',
       properties: { period: PERIOD_PARAMETER },
@@ -1369,13 +1369,32 @@ export function createCoachTools(scope: CoachToolScope): CoachTools {
       avgDamage: Math.round(entry.avgDamage),
       avgKills: Math.round(entry.avgKills * 100) / 100,
       avgKnocks: Math.round(entry.avgKnocks * 100) / 100,
+      // Règles ouvertes ou non par le SuperUser (/settings/league) : absentes du résultat quand elles sont fermées.
+      ...(entry.team
+        ? {
+            teamIndex: Math.round(entry.team.index),
+            teamSeatsPercent: entry.team.seats === null ? null : Math.round(entry.team.seats * 100),
+            revivesPerKnockTaken: entry.team.reviveRate === null ? null : Math.round(entry.team.reviveRate * 100) / 100,
+            assistsPerKill: entry.team.assistsPerKill === null ? null : Math.round(entry.team.assistsPerKill * 100) / 100,
+          }
+        : {}),
+      ...(entry.easyShare !== null && entry.easyShare !== undefined ? { botHeavyMatchesPercent: Math.round(entry.easyShare * 100) } : {}),
     })
+    const { settings } = league.scoring
+    const rules = [
+      botRuleActive(settings)
+        ? `Une partie d'au moins ${settings.botLowMin} bots compte pour ${settings.botLowPercent} % du score, ${settings.botHighPercent} % à partir de ${settings.botHighMin} (botHeavyMatchesPercent = part de ces parties).`
+        : null,
+      settings.teamEnabled
+        ? `Indice Équipe (teamIndex) de 0 à 100, 50 = moyenne des clans classés : places de l'équipe tenues par le clan, réanimations par mise à terre, assists par kill${settings.teamAmplitude > 0 ? ` ; il fait varier le Power score de ± ${settings.teamAmplitude} %` : ' ; sans effet sur le Power score'}.`
+        : null,
+    ].filter(Boolean)
     const index = league.standings.findIndex((entry) => entry.clanId === scope.clanId)
     const base = {
       period: PERIOD_LABELS[period],
       clansRanked: league.standings.length,
       minMatches: league.scoring.minMatches,
-      note: 'Parties officielles sur une période calendaire : « cette semaine » commence le lundi à minuit.',
+      note: ['Parties officielles sur une période calendaire : « cette semaine » commence le lundi à minuit.', ...rules].join(' '),
     }
     if (index === -1) {
       const qualifying = league.qualifying.find((entry) => entry.clanId === scope.clanId)

@@ -96,3 +96,24 @@ describe('getClanLeague — type de partie', () => {
     expect(mocks.queryRaw.mock.calls.length).toBeGreaterThan(calls)
   })
 })
+
+describe('loadLeagueRows — bots et équipe', () => {
+  const raw = { clanId: 1, matchId: 'm1', createdAt: new Date('2026-11-01T20:00:00Z'), placement: 2, damage: 400, kills: 3n, knocks: 2n, gameMode: 'squad-fpp', bots: 42n, members: 3n, assists: 4n, revives: 1n, knocksTaken: 2n }
+
+  it('Normal : bots, places, assists et réanimations lus avec la partie', async () => {
+    mocks.queryRaw.mockResolvedValue([raw])
+    expect(await loadLeagueRows(null, 'official')).toEqual([
+      { clanId: 1, matchId: 'm1', createdAt: raw.createdAt, placement: 2, damage: 400, kills: 3, knocks: 2, gameMode: 'squad-fpp', bots: 42, members: 3, assists: 4, revives: 1, knocksTaken: 2 },
+    ])
+  })
+
+  it('Ranked, Casual et Custom : la règle des bots ne s’applique pas', async () => {
+    mocks.queryRaw.mockResolvedValue([raw])
+    for (const type of ['competitive', 'casual', 'custom'] as const) expect((await loadLeagueRows(null, type))[0].bots).toBeNull()
+  })
+
+  it('donnée inconnue : `null`, jamais zéro', async () => {
+    mocks.queryRaw.mockResolvedValue([{ ...raw, bots: null, revives: null, knocksTaken: null }])
+    expect((await loadLeagueRows(null, 'official'))[0]).toMatchObject({ bots: null, revives: null, knocksTaken: null })
+  })
+})

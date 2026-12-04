@@ -4,7 +4,9 @@
  *  1. moyennes de la ligue sur le mois en cours (points de placement, dégâts, kills, knocks) et part de chaque terme
  *     dans le score moyen — objectif ≈ 40 % pour le placement, coefficient proposé si hors 35-45 % ;
  *  2. classement du mois avant / après (rang, parties, ancien score, nouveau score) et clans en qualification ;
- *  3. par type de partie et par période : clans classés, en qualification, sans partie.
+ *  3. par type de partie et par période : clans classés, en qualification, sans partie ;
+ *  4. bots et esprit d'équipe (docs/TODO/score-bots-equipe.md) : le classement du mois avec les réglages en vigueur et avec
+ *     les valeurs proposées, indice Équipe et part de parties faciles de chaque clan.
  *
  *   npx tsx scripts/measure-league-score.ts
  */
@@ -12,7 +14,10 @@ import 'dotenv/config'
 
 import {
   LEAGUE_MATCH_TYPE_OPTIONS,
+  PROPOSED_BOT_RULE,
+  PROPOSED_TEAM_RULE,
   leagueTableBetween,
+  scoreShares,
   type LeagueClan,
   type LeagueMatchRow,
 } from '@/lib/clan-league'
@@ -126,6 +131,27 @@ async function main() {
       return `${period} ${result.standings.length} classés / ${result.qualifying.length} en qualif. (${integer.format(result.league.matches)} lignes)`
     })
     console.log(`   ${option.label.padEnd(18)} ${cells.join(' · ')}`)
+  }
+
+  // 4. Bots et équipe : mois précédent complet, réglages en vigueur puis valeurs proposées.
+  const threshold = minOf('official', 'month')
+  const proposed = { ...settings, ...PROPOSED_BOT_RULE, ...PROPOSED_TEAM_RULE }
+  const now4 = leagueTableBetween(officialRows, clans, previousMonth.start, previousMonth.end, threshold, settings)
+  const next4 = leagueTableBetween(officialRows, clans, previousMonth.start, previousMonth.end, threshold, proposed)
+  const known = officialRows.filter((row) => row.createdAt >= previousMonth.start && row.createdAt < previousMonth.end)
+  const share = (count: number) => (known.length > 0 ? `${decimal((count / known.length) * 100, 1)} %` : '—')
+  console.log('\n4. Bots et esprit d’équipe, mois précédent (Normal) : réglages en vigueur → valeurs proposées')
+  console.log(
+    `   Bots connus ${share(known.filter((row) => row.bots !== null && row.bots !== undefined).length)} des lignes · mises à terre connues ` +
+      `${share(known.filter((row) => row.knocksTaken !== null && row.knocksTaken !== undefined).length)} · part du placement ` +
+      `${decimal(scoreShares(next4.league.scored, proposed).placement * 100, 1)} %`
+  )
+  const rankNow = new Map(now4.standings.map((entry) => [entry.clanId, entry.rank]))
+  for (const entry of next4.standings) {
+    console.log(
+      `   ${entry.name.slice(0, 26).padEnd(26)} ${String(rankNow.get(entry.clanId) ?? '—').padStart(3)} → ${String(entry.rank).padStart(3)} · Équipe ` +
+        `${decimal(entry.team?.index ?? 50, 0).padStart(3)} · faciles ${entry.easyShare === null || entry.easyShare === undefined ? '—' : `${decimal(entry.easyShare * 100, 0)} %`}`
+    )
   }
 }
 

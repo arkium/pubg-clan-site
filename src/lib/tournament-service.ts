@@ -1,3 +1,4 @@
+import { countBotsInMatch } from '@/lib/encountered-players'
 import { prisma } from '@/lib/prisma'
 import { fetchMatchOverview } from '@/lib/pubg'
 import { isValidDiscordWebhookUrl } from '@/lib/discord/discord-config'
@@ -850,6 +851,7 @@ export async function materializeTournamentCustomMatches(
             placement: Math.min(...members.map((member) => member.placement)), createdAt: new Date(details.createdAt),
             totalKills: members.reduce((total, member) => total + member.kills, 0), totalDamage: members.reduce((total, member) => total + member.damage, 0),
             totalAssists: members.reduce((total, member) => total + member.assists, 0), totalRevives: members.reduce((total, member) => total + member.revives, 0),
+            botCount: countBotsInMatch(details),
             members: { create: members },
           },
         })

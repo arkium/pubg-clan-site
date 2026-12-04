@@ -1,5 +1,5 @@
 import type { ClansLeaderboardResponse } from '@/app/api/clans-leaderboard/route'
-import { DEFAULT_LEAGUE_SETTINGS, clanPowerScore, clanRawScore, type LeagueMatchType } from '@/lib/clan-league'
+import { DEFAULT_LEAGUE_SETTINGS, PROPOSED_BOT_RULE, PROPOSED_TEAM_RULE, clanPowerScore, clanRawScore, type LeagueMatchType } from '@/lib/clan-league'
 import type { HomeShowcasePayload } from '@/lib/home-showcase'
 import type { HomeRankedTournament, HomeTournament, HomeTournamentsPayload } from '@/lib/home-tournaments'
 import type { ClanMatchesResponse, SquadMatch } from '@/types/squad-matches'
@@ -86,8 +86,9 @@ export function leaderboardResponse(period: LeaderboardPeriod): LeaderboardRespo
  * Ligue Inter-Clans (e2e/clans-league.spec.ts) : 16 clans classés, 2 en qualification, 2 sans partie. « Clan Démo »
  * (CLAN_ID, le clan du membre connecté des tests) est 10e, en blue zone ; rang précédent fixé pour les flèches. En
  * « Ranked » (`matchType=competitive`), 4 clans classés seulement — le rechargement par type de partie se voit.
+ * `rulesOpen` : bots et esprit d'équipe ouverts par le SuperUser (valeurs proposées) ; Clan Charlie a le meilleur indice.
  */
-export function clansLeaderboardResponse(period: LeaderboardPeriod, matchType: LeagueMatchType = 'official'): ClansLeaderboardResponse {
+export function clansLeaderboardResponse(period: LeaderboardPeriod, matchType: LeagueMatchType = 'official', rulesOpen = false): ClansLeaderboardResponse {
   const factor = PERIOD_FACTOR[period]
   const previous = [2, 1, 5, 3, 4, 9, 6, 8, 7, 12, 10, 11, 14, 13, null, 15]
   const leagueScore = 1100
@@ -118,6 +119,8 @@ export function clansLeaderboardResponse(period: LeaderboardPeriod, matchType: L
       rank: index + 1,
       previousRank: period === 'all' ? null : previous[index],
       activeMembers: 20 - index,
+      team: rulesOpen ? { index: index === 2 ? 81 : 70 - index * 2, seats: 0.84, reviveRate: 0.62, assistsPerKill: 0.41 } : null,
+      easyShare: rulesOpen && matchType === 'official' ? 0.12 : null,
     }
   })
   return {
@@ -132,8 +135,16 @@ export function clansLeaderboardResponse(period: LeaderboardPeriod, matchType: L
     ],
     scoring: {
       minMatches,
-      settings: DEFAULT_LEAGUE_SETTINGS,
-      league: { matches: 400, avgPlacementPoints: 2.1, avgDamage: 480, avgKills: 3.4, avgKnocks: 3, rawScore: leagueScore },
+      settings: rulesOpen ? { ...DEFAULT_LEAGUE_SETTINGS, ...PROPOSED_BOT_RULE, ...PROPOSED_TEAM_RULE } : DEFAULT_LEAGUE_SETTINGS,
+      league: {
+        matches: 400,
+        avgPlacementPoints: 2.1,
+        avgDamage: 480,
+        avgKills: 3.4,
+        avgKnocks: 3,
+        scored: { avgPlacementPoints: 2.1, avgDamage: 480, avgKills: 3.4, avgKnocks: 3 },
+        rawScore: leagueScore,
+      },
     },
     withoutMatch: [
       { clanId: 40, name: 'Clan Endormi', tag: 'ZZZ', imageUrl: null },

@@ -6,10 +6,12 @@ import { Suspense, useEffect, useMemo, useState } from 'react'
 
 import { MatchTypeMenu } from '@/components/clan-league/LeagueSections'
 import {
+  BotsCard,
   errorsByField,
   PlacementScaleCard,
   PreviewCard,
   PriorCard,
+  TeamCard,
   ThresholdsCard,
   WeightsCard,
   ZonesCard,
@@ -236,6 +238,8 @@ function LeagueSettingsContent() {
         <div className="grid items-start gap-[18px] lg:grid-cols-2">
           <PlacementScaleCard points={draft.placementPoints} errors={fieldErrors} onChange={(placementPoints) => update({ placementPoints })} />
           <WeightsCard settings={draft} errors={fieldErrors} onChange={update} preview={preview} />
+          <BotsCard settings={draft} errors={fieldErrors} onChange={update} />
+          <TeamCard settings={draft} errors={fieldErrors} onChange={update} />
           <PriorCard priorMatches={draft.priorMatches} error={fieldErrors.priorMatches} onChange={(priorMatches) => update({ priorMatches })} />
           <ThresholdsCard minMatches={draft.minMatches} errors={fieldErrors} onChange={(minMatches) => update({ minMatches })} />
           <ZonesCard zoneEnd={draft.zoneEnd} titleMinMatches={draft.titleMinMatches} errors={fieldErrors} onChange={update} />
@@ -255,8 +259,8 @@ function LeagueSettingsContent() {
 
 /**
  * Réglages de la Ligue Inter-Clans — page SuperUser (docs/features/ligue-clans.md §5), selon la charte UI
- * (docs/ui/index.html) : barème de placement, coefficients du score brut, pondération par le volume, seuils de
- * qualification par type et par période, zones et titres. Aperçu du classement avant enregistrement.
+ * (docs/ui/index.html) : barème de placement, coefficients du score brut, parties pleines de bots, esprit d'équipe,
+ * pondération par le volume, seuils de qualification par type et par période, zones et titres. Aperçu du classement avant enregistrement.
  */
 export default function LeagueSettingsPage() {
   return (
@@ -280,7 +284,7 @@ export default function LeagueSettingsPage() {
               <h1 className="t-banner-title text-white drop-shadow-md">Réglages de la ligue</h1>
             </div>
             <p className="text-[13px] text-white/80 drop-shadow-md">
-              Barème, coefficients, pondération et seuils du Power score — appliqués à tous les clans, réservé au SuperUser.
+              Barème, coefficients, bots, équipe, pondération et seuils du Power score — appliqués à tous les clans, réservé au SuperUser.
             </p>
           </div>
         </header>

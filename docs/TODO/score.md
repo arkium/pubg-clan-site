@@ -1,4 +1,5 @@
 > ✅ Implémenté (`src/lib/clan-league.ts`), vérifié le 2026-10-22 — état en fin de document.
+> Suite proposée le 2026-12-03 : [bots et esprit d’équipe](score-bots-equipe.md).
 
 Je veux changer le calcul du Power Score de la Ligue Inter-Clans (/clans-leaderboard).
 

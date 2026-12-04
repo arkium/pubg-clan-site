@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma'
+import { countBotsInMatch } from '@/lib/encountered-players'
 import { CLAN_PLACEMENT_MEMBER_SELECT, clanPlacementMemberWhere, clanPlacementOf } from '@/lib/clan-placement'
 import type { ResolvedPubgMatch } from '@/lib/pubg'
 import { notifySquadDetected } from '@/lib/notification-service'
@@ -403,6 +404,7 @@ export async function analyzeMatchForSquads(clanId: number, matchDetails: Resolv
       totalDamage: 0,
       totalAssists: 0,
       totalRevives: 0,
+      botCount: countBotsInMatch(matchDetails),
       members: {
         create: detectedSquad.members.map((member) => ({
           memberId: member.memberId,

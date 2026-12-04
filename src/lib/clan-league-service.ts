@@ -58,7 +58,24 @@ const CACHE_TTL_MS = 5 * 60 * 1000
 const cache = new Map<string, { expiresAt: number; payload: ClanLeaguePayload }>()
 const FEED_DAYS = 7
 
-type RawRow = { clanId: number; matchId: string; createdAt: Date; placement: number | null; damage: number | null; kills: number | bigint | null; knocks: number | bigint | null }
+type RawCount = number | bigint | null
+type RawRow = {
+  clanId: number
+  matchId: string
+  createdAt: Date
+  placement: number | null
+  damage: number | null
+  kills: RawCount
+  knocks: RawCount
+  gameMode?: string | null
+  bots?: RawCount
+  members?: RawCount
+  assists?: RawCount
+  revives?: RawCount
+  knocksTaken?: RawCount
+}
+
+const countOrNull = (value: RawCount | undefined) => (value === null || value === undefined ? null : Number(value))
 
 export async function loadLeagueClans(): Promise<LeagueClan[]> {
   const clans = await prisma.clan.findMany({
@@ -74,11 +91,15 @@ const matchTypeSql = (matchType: LeagueMatchType) => Prisma.sql`sm.matchType IN 
 /**
  * Une ligne par clan et par partie du type, stats des seuls membres actifs du clan (règle du comparateur). La place est
  * celle de ces membres (`CLAN_PLACEMENT_SQL`) : une partie partagée compte pour chaque clan avec sa propre place.
+ * Les bots ne sont lus que pour Normal, seul type où la règle s'applique (Ranked n'en a pas, Casual en est plein partout) ;
+ * les réanimations, que pour les membres dont les mises à terre sont connues (partie analysée).
  */
 export async function loadLeagueRows(since: Date | null, matchType: LeagueMatchType = 'official'): Promise<LeagueMatchRow[]> {
   const rows = await prisma.$queryRaw<RawRow[]>(Prisma.sql`
     SELECT cm.clanId AS clanId, sm.id AS matchId, sm.createdAt AS createdAt, ${CLAN_PLACEMENT_SQL} AS placement,
-           SUM(sq.damage) AS damage, SUM(sq.kills) AS kills, SUM(sq.knockouts) AS knocks
+           SUM(sq.damage) AS damage, SUM(sq.kills) AS kills, SUM(sq.knockouts) AS knocks,
+           MAX(sm.gameMode) AS gameMode, MAX(sm.botCount) AS bots, COUNT(*) AS members, SUM(sq.assists) AS assists,
+           SUM(CASE WHEN sq.knocksTaken IS NOT NULL THEN sq.revives END) AS revives, SUM(sq.knocksTaken) AS knocksTaken
     FROM SquadMember sq
     INNER JOIN SquadMatch sm ON sm.id = sq.squadMatchId
     INNER JOIN ClanMember cm ON cm.id = sq.memberId
@@ -98,6 +119,12 @@ export async function loadLeagueRows(since: Date | null, matchType: LeagueMatchT
     damage: Number(row.damage ?? 0),
     kills: Number(row.kills ?? 0),
     knocks: Number(row.knocks ?? 0),
+    gameMode: row.gameMode ?? null,
+    bots: matchType === 'official' ? countOrNull(row.bots) : null,
+    members: Number(row.members ?? 0),
+    assists: Number(row.assists ?? 0),
+    revives: countOrNull(row.revives),
+    knocksTaken: countOrNull(row.knocksTaken),
   }))
 }
 

@@ -32,6 +32,15 @@ export const LEAGUE_SETTINGS_BOUNDS = {
   minMatches: { min: 1, max: 500, integer: true },
   titleMinMatches: { min: 1, max: 100, integer: true },
   zoneEnd: { min: 4, max: 30, integer: true },
+  botLowMin: { min: 1, max: 100, integer: true },
+  botLowPercent: { min: 0, max: 100, integer: true },
+  botHighMin: { min: 1, max: 100, integer: true },
+  botHighPercent: { min: 0, max: 100, integer: true },
+  /** Au plus ± 30 % : l'esprit d'équipe nuance le score, il ne le remplace pas. */
+  teamAmplitude: { min: 0, max: 30, integer: true },
+  teamSeatsWeight: { min: 0, max: 100, integer: true },
+  teamReviveWeight: { min: 0, max: 100, integer: true },
+  teamAssistWeight: { min: 0, max: 100, integer: true },
 } satisfies Record<string, Bound>
 
 export type LeagueSettingsError = { field: string; message: string }
@@ -46,8 +55,11 @@ function boundMessage(bound: Bound) {
   return `${bound.integer ? 'entier' : 'nombre'} entre ${bound.min} et ${bound.max}`
 }
 
-type ScalarField = 'placementWeight' | 'damageWeight' | 'killWeight' | 'knockWeight' | 'priorMatches' | 'titleMinMatches' | 'zoneEnd'
-const SCALAR_FIELDS: ScalarField[] = ['placementWeight', 'damageWeight', 'killWeight', 'knockWeight', 'priorMatches', 'titleMinMatches', 'zoneEnd']
+const BASE_FIELDS = ['placementWeight', 'damageWeight', 'killWeight', 'knockWeight', 'priorMatches', 'titleMinMatches', 'zoneEnd'] as const
+const BOT_FIELDS = ['botLowMin', 'botLowPercent', 'botHighMin', 'botHighPercent'] as const
+const TEAM_WEIGHT_FIELDS = ['teamSeatsWeight', 'teamReviveWeight', 'teamAssistWeight'] as const
+const SCALAR_FIELDS = [...BASE_FIELDS, ...BOT_FIELDS, 'teamAmplitude', ...TEAM_WEIGHT_FIELDS] as const
+export type ScalarField = (typeof SCALAR_FIELDS)[number]
 
 function placementPointsErrors(value: unknown): LeagueSettingsError[] {
   const { places, placementPoint } = LEAGUE_SETTINGS_BOUNDS
@@ -90,6 +102,26 @@ const SCALAR_LABELS: Record<ScalarField, string> = {
   priorMatches: 'parties fictives (M)',
   titleMinMatches: 'minimum de parties pour un titre',
   zoneEnd: 'dernier rang « Dans la zone »',
+  botLowMin: 'premier palier de bots',
+  botLowPercent: 'part comptée au premier palier (%)',
+  botHighMin: 'second palier de bots',
+  botHighPercent: 'part comptée au second palier (%)',
+  teamAmplitude: 'effet de la note d’équipe (± %)',
+  teamSeatsWeight: 'poids des places tenues par le clan',
+  teamReviveWeight: 'poids des réanimations',
+  teamAssistWeight: 'poids des assistances',
+}
+
+/** Paliers de bots cohérents : le second plus haut que le premier, et jamais compté davantage. */
+function botRuleErrors(settings: Pick<LeagueSettings, (typeof BOT_FIELDS)[number]>): LeagueSettingsError[] {
+  const errors: LeagueSettingsError[] = []
+  if (settings.botHighMin <= settings.botLowMin) errors.push({ field: 'botHighMin', message: 'le second palier de bots doit être plus haut que le premier' })
+  if (settings.botHighPercent > settings.botLowPercent) errors.push({ field: 'botHighPercent', message: 'le second palier ne peut pas compter plus que le premier' })
+  return errors
+}
+
+function teamWeightErrors(settings: Pick<LeagueSettings, (typeof TEAM_WEIGHT_FIELDS)[number]>): LeagueSettingsError[] {
+  return TEAM_WEIGHT_FIELDS.some((field) => settings[field] > 0) ? [] : [{ field: 'teamSeatsWeight', message: 'au moins un poids de la note d’équipe doit être positif' }]
 }
 
 function copyMinMatches(table: LeagueSettings['minMatches']): LeagueSettings['minMatches'] {
@@ -106,8 +138,13 @@ export function validateLeagueSettings(input: unknown): { ok: true; settings: Le
       errors.push({ field, message: `${SCALAR_LABELS[field]} : ${boundMessage(LEAGUE_SETTINGS_BOUNDS[field])}` })
     }
   }
-  if (errors.length === 0 && [candidate.placementWeight, candidate.damageWeight, candidate.killWeight, candidate.knockWeight].every((weight) => weight === 0)) {
-    errors.push({ field: 'placementWeight', message: 'au moins un coefficient du score brut doit être positif' })
+  if (typeof candidate.teamEnabled !== 'boolean') errors.push({ field: 'teamEnabled', message: 'catégorie Équipe : ouverte ou fermée' })
+  if (errors.length === 0) {
+    const checked = candidate as unknown as LeagueSettings
+    if ([checked.placementWeight, checked.damageWeight, checked.killWeight, checked.knockWeight].every((weight) => weight === 0)) {
+      errors.push({ field: 'placementWeight', message: 'au moins un coefficient du score brut doit être positif' })
+    }
+    errors.push(...botRuleErrors(checked), ...teamWeightErrors(checked))
   }
   if (errors.length > 0) return { ok: false, errors }
   const minMatches = candidate.minMatches as LeagueSettings['minMatches']
@@ -123,18 +160,28 @@ export function validateLeagueSettings(input: unknown): { ok: true; settings: Le
       minMatches: copyMinMatches(minMatches),
       titleMinMatches: candidate.titleMinMatches as number,
       zoneEnd: candidate.zoneEnd as number,
+      botLowMin: candidate.botLowMin as number,
+      botLowPercent: candidate.botLowPercent as number,
+      botHighMin: candidate.botHighMin as number,
+      botHighPercent: candidate.botHighPercent as number,
+      teamEnabled: candidate.teamEnabled as boolean,
+      teamAmplitude: candidate.teamAmplitude as number,
+      teamSeatsWeight: candidate.teamSeatsWeight as number,
+      teamReviveWeight: candidate.teamReviveWeight as number,
+      teamAssistWeight: candidate.teamAssistWeight as number,
     },
   }
 }
 
 /**
  * Lecture tolérante d'une valeur enregistrée (`AppConfig`) : chaque champ invalide ou absent reprend sa valeur par
- * défaut — un réglage abîmé ne casse jamais la ligue publique.
+ * défaut — un réglage abîmé ne casse jamais la ligue publique. Bots et équipe : absents d'un réglage d'avant le
+ * 2026-12-03, donc neutres ; un groupe incohérent reprend ses valeurs neutres sans toucher aux autres réglages.
  */
 export function mergeStoredLeagueSettings(stored: unknown): LeagueSettings {
   const candidate = (stored && typeof stored === 'object' ? stored : {}) as Record<string, unknown>
   const defaults = DEFAULT_LEAGUE_SETTINGS
-  const scalar = <F extends ScalarField>(field: F): number => (inBounds(candidate[field], LEAGUE_SETTINGS_BOUNDS[field]) ? (candidate[field] as number) : defaults[field])
+  const scalar = (field: ScalarField): number => (inBounds(candidate[field], LEAGUE_SETTINGS_BOUNDS[field]) ? (candidate[field] as number) : defaults[field])
   const table = (candidate.minMatches ?? {}) as Record<string, Record<string, unknown> | undefined>
   const minMatches = Object.fromEntries(
     LEAGUE_MATCH_TYPE_OPTIONS.map((option) => [
@@ -157,7 +204,18 @@ export function mergeStoredLeagueSettings(stored: unknown): LeagueSettings {
     minMatches,
     titleMinMatches: scalar('titleMinMatches'),
     zoneEnd: scalar('zoneEnd'),
+    botLowMin: scalar('botLowMin'),
+    botLowPercent: scalar('botLowPercent'),
+    botHighMin: scalar('botHighMin'),
+    botHighPercent: scalar('botHighPercent'),
+    teamEnabled: typeof candidate.teamEnabled === 'boolean' ? candidate.teamEnabled : defaults.teamEnabled,
+    teamAmplitude: scalar('teamAmplitude'),
+    teamSeatsWeight: scalar('teamSeatsWeight'),
+    teamReviveWeight: scalar('teamReviveWeight'),
+    teamAssistWeight: scalar('teamAssistWeight'),
   }
+  if (botRuleErrors(merged).length > 0) for (const field of BOT_FIELDS) merged[field] = defaults[field]
+  if (teamWeightErrors(merged).length > 0) for (const field of TEAM_WEIGHT_FIELDS) merged[field] = defaults[field]
   return validateLeagueSettings(merged).ok ? merged : { ...defaults, placementPoints: [...defaults.placementPoints], minMatches: copyMinMatches(defaults.minMatches) }
 }
 
@@ -175,6 +233,7 @@ export function leagueSettingsChanges(before: LeagueSettings, after: LeagueSetti
   for (const field of SCALAR_FIELDS) {
     if (before[field] !== after[field]) changes.push(`${SCALAR_LABELS[field]} : ${number.format(before[field])} → ${number.format(after[field])}`)
   }
+  if (before.teamEnabled !== after.teamEnabled) changes.push(after.teamEnabled ? 'catégorie Équipe : ouverte' : 'catégorie Équipe : fermée')
   for (const option of LEAGUE_MATCH_TYPE_OPTIONS) {
     for (const period of STANDARD_PERIODS) {
       const from = before.minMatches[option.value][period]
@@ -216,7 +275,7 @@ export function leaguePreview(
   const side = (settings: LeagueSettings) => {
     const minMatches = leagueMinMatches(settings, matchType, period)
     const table = leagueTableBetween(rows, clans, from, null, minMatches, settings)
-    return { minMatches, table, shares: scoreShares(table.league, settings) }
+    return { minMatches, table, shares: scoreShares(table.league.scored, settings) }
   }
   const before = side(current)
   const after = side(draft)

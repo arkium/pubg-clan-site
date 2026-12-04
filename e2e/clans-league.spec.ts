@@ -32,6 +32,53 @@ async function chooseMatchType(page: Page, label: string) {
   await page.getByRole('menuitemradio', { name: new RegExp(`^${label}`) }).click()
 }
 
+test.describe('Ligue des clans — bots et esprit d’équipe ouverts', () => {
+  test.beforeEach(async ({ api, page }) => {
+    mockClansLeaderboard(api, { rulesOpen: true })
+    await page.goto('/clans-leaderboard')
+    await expect(page.getByTestId('podium-1')).toBeVisible()
+  })
+
+  test('catégorie « Équipe » : classe par la note, montre les trois mesures sur ordinateur', async ({ page }, testInfo) => {
+    await chooseCriterion(page, 'Équipe')
+    await expect(page.getByRole('region', { name: 'Podium · Esprit d’équipe' })).toBeVisible()
+    await expect(page.getByTestId('podium-1')).toContainText('Clan Charlie')
+    await expect(page.getByTestId('podium-1').locator('.podium-plate')).toContainText('81')
+    const row = page.getByRole('list', { name: 'Dans la zone' }).getByRole('listitem').first()
+    if (!isMobile(testInfo)) {
+      await expect(row).toContainText('84 % des places')
+      await expect(row).toContainText('0,62 réanim. / chute')
+      await expect(row).toContainText('0,41 assistance / kill')
+    }
+    await expectNoHorizontalScroll(page)
+  })
+
+  test('parties pleines de bots : sur ordinateur, au Power score seulement', async ({ page }, testInfo) => {
+    const share = page.getByTestId('league-easy-share').first()
+    if (isMobile(testInfo)) await expect(share).toBeHidden()
+    else await expect(share).toContainText('12 % pleines de bots')
+    await chooseCriterion(page, 'Dégâts')
+    await expect(page.getByTestId('league-easy-share')).toHaveCount(0)
+    await expectNoHorizontalScroll(page)
+  })
+
+  test('« Comment c’est calculé ? » : cinq étapes en Normal, sans les bots en Ranked', async ({ page }) => {
+    const help = await expectCalculationHelp(page, 'power-score-help', 'points de placement × 250 + dégâts + kills × 10 + knocks × 5')
+    const explanation = help.getByTestId('power-score-explanation')
+    await expect(explanation).toContainText('2. Parties pleines de bots')
+    await expect(explanation).toContainText('60 % à partir de 20 bots, 50 % à partir de 40')
+    await expect(explanation).toContainText('4. Esprit d’équipe')
+    await expect(explanation).toContainText('multiplié par 0,90')
+    await expect(explanation).toContainText('5. Qualification')
+    // Docké sur mobile, le bandeau ne garde que la période et le critère : on remonte pour changer de type.
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await chooseMatchType(page, 'Ranked')
+    await expect(explanation).toContainText('3. Esprit d’équipe')
+    await expect(explanation).not.toContainText('Parties pleines de bots')
+    await expectNoHorizontalScroll(page)
+  })
+})
+
 test.describe('Ligue des clans (visiteur)', () => {
   test.beforeEach(async ({ api, page }) => {
     mockClansLeaderboard(api)
@@ -116,6 +163,17 @@ test.describe('Ligue des clans (visiteur)', () => {
     await expect(explanation).toContainText('20 parties fictives')
     await expect(explanation).toContainText('5 parties')
     await expect(help.getByTestId('league-formula')).toHaveCount(0)
+  })
+
+  test('bots et équipe fermés (défaut) : ni catégorie « Équipe », ni étape de calcul, ni part de parties pleines de bots', async ({ page }) => {
+    await toolbar(page).getByRole('button', { name: /^Classer par :/ }).click()
+    await expect(page.getByRole('menuitem', { name: 'Knocks', exact: true })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Équipe', exact: true })).toHaveCount(0)
+    await expect(page.getByTestId('league-easy-share')).toHaveCount(0)
+    const explanation = page.getByTestId('power-score-explanation')
+    await expect(explanation).toContainText('3. Qualification')
+    await expect(explanation).not.toContainText('bots')
+    await expect(explanation).not.toContainText('Esprit d’équipe')
   })
 
   test('visiteur : pas de pastille « Mon clan » ; chaque clan ouvre sa vue d’ensemble', async ({ page }) => {

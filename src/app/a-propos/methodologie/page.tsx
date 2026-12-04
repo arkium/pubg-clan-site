@@ -3,7 +3,8 @@ import { Calculator } from 'lucide-react'
 
 import { LegalDocument, LegalFacts, LegalPageShell, LegalText, type LegalSection } from '@/components/legal/LegalLayout'
 import PageScopeMethodology from '@/components/legal/PageScopeMethodology'
-import { LEAGUE_MATCH_TYPE_OPTIONS } from '@/lib/clan-league'
+import { botRuleActive, LEAGUE_MATCH_TYPE_OPTIONS } from '@/lib/clan-league'
+import { botRuleParagraphs, teamRuleParagraphs } from '@/lib/clan-league-findings'
 import { GEO_PROTECTED_RETENTION_DAYS, GEO_RETENTION_DAYS } from '@/lib/geo-retention'
 import { METHODOLOGY_PATH, METHODOLOGY_UPDATED_AT, SITE_DOMAIN } from '@/lib/legal/legal-info'
 import { getLeagueSettings } from '@/lib/league-settings-service'
@@ -33,6 +34,9 @@ function placementScale(points: readonly number[]) {
 export default async function MethodologyPage() {
   const league = await getLeagueSettings()
   const thresholds = league.minMatches.official
+  // Bots et équipe : expliqués seulement une fois ouverts par le SuperUser (réglages neutres par défaut).
+  const botsCount = botRuleActive(league)
+  const teamCounts = league.teamEnabled && league.teamAmplitude > 0
 
   const sections: LegalSection[] = [
     {
@@ -53,7 +57,7 @@ export default async function MethodologyPage() {
               { label: 'Points de placement', value: `${placementScale(league.placementPoints)} · au-delà : 0` },
               {
                 label: 'Power score',
-                value: `(n × score brut + ${integer.format(league.priorMatches)} × score moyen de la ligue) ÷ (n + ${integer.format(league.priorMatches)}), n = parties du clan`,
+                value: `(n × score brut + ${integer.format(league.priorMatches)} × score moyen de la ligue) ÷ (n + ${integer.format(league.priorMatches)})${teamCounts ? ' × coefficient d’équipe' : ''}, n = parties du clan`,
               },
               {
                 label: 'Classement',
@@ -66,6 +70,16 @@ export default async function MethodologyPage() {
             pèse. Une seule partie gagnée ne suffit donc plus à prendre la tête. Chaque type de partie a son propre
             classement : {LEAGUE_MATCH_TYPE_OPTIONS.map((option) => option.label).join(', ')}.
           </LegalText>
+          {botsCount ? (
+            <LegalText>
+              <strong>Parties pleines de bots.</strong> {botRuleParagraphs(league).join(' ')}
+            </LegalText>
+          ) : null}
+          {league.teamEnabled ? (
+            <LegalText>
+              <strong>Esprit d’équipe.</strong> {teamRuleParagraphs(league).join(' ')}
+            </LegalText>
+          ) : null}
         </>
       ),
     },

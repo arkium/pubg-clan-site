@@ -8,7 +8,7 @@ export function isBotAccountId(accountId: string): boolean {
 }
 
 /** Nombre de bots distincts (tout le lobby, toutes équipes confondues) dans un match. */
-export function countBotsInMatch(matchDetails: ResolvedPubgMatch): number {
+export function countBotsInMatch(matchDetails: { rosters: ReadonlyArray<{ participants: ReadonlyArray<{ playerId?: string | null }> }> }): number {
   const botIds = new Set<string>()
 
   for (const roster of matchDetails.rosters) {

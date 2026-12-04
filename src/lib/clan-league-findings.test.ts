@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { DEFAULT_LEAGUE_SETTINGS, type LeagueStanding } from './clan-league'
-import { leagueFindings } from './clan-league-findings'
+import { DEFAULT_LEAGUE_SETTINGS, PROPOSED_BOT_RULE, PROPOSED_TEAM_RULE, type LeagueStanding } from './clan-league'
+import { leagueFindings, leagueFormulaHeadings, teamRuleParagraphs } from './clan-league-findings'
 import type { ClanLeaguePayload } from './clan-league-service'
 
 const standing = (rank: number, name: string, tag: string, powerScore: number, matches: number) =>
@@ -73,5 +73,38 @@ describe('leagueFindings', () => {
     const empty = leagueFindings({ ...PAYLOAD, standings: [], qualifying: [] }, NOW)
     expect(empty.podium).toEqual([])
     expect(empty.summary).toBe('Aucun clan n’a encore joué 5 parties cette semaine : le classement commence à 5 parties.')
+  })
+})
+
+describe('explication des bots et de l’équipe', () => {
+  const opened = { ...DEFAULT_LEAGUE_SETTINGS, ...PROPOSED_BOT_RULE, ...PROPOSED_TEAM_RULE }
+  const titles = (settings: typeof opened, type: Parameters<typeof leagueFormulaHeadings>[1]) => leagueFormulaHeadings(settings, type).map((heading) => heading.title)
+
+  it('étapes numérotées selon ce qui est ouvert ; les bots seulement pour Normal', () => {
+    expect(titles(DEFAULT_LEAGUE_SETTINGS, 'official')).toEqual(['1. Score brut', '2. Pondération par le volume', '3. Qualification'])
+    expect(titles(opened, 'official')).toEqual(['1. Score brut', '2. Parties pleines de bots', '3. Pondération par le volume', '4. Esprit d’équipe', '5. Qualification'])
+    expect(titles(opened, 'competitive')).toEqual(['1. Score brut', '2. Pondération par le volume', '3. Esprit d’équipe', '4. Qualification'])
+  })
+
+  it('grille sans trou : le score brut en pleine largeur, la dernière carte aussi quand elle serait seule', () => {
+    const wide = (settings: typeof opened, type: Parameters<typeof leagueFormulaHeadings>[1]) => leagueFormulaHeadings(settings, type).filter((heading) => heading.wide).map((heading) => heading.id)
+    expect(wide(DEFAULT_LEAGUE_SETTINGS, 'official')).toEqual(['raw'])
+    expect(wide(opened, 'official')).toEqual(['raw'])
+    expect(wide(opened, 'competitive')).toEqual(['raw', 'qualification'])
+  })
+
+  it('phrases avec les réglages en vigueur', () => {
+    const formula = leagueFindings({ ...PAYLOAD, scoring: { ...PAYLOAD.scoring, settings: opened } }, NOW).formula
+    const text = (id: string) => plain(formula.find((step) => step.id === id)!.paragraphs.join(' '))
+    expect(text('bots')).toContain('60 % à partir de 20 bots, 50 % à partir de 40')
+    expect(text('bots')).toContain('restent les mêmes')
+    expect(text('team')).toContain('les places de l’équipe tenues par le clan (50 %), les réanimations pour chaque mise à terre (30 %), les assistances pour chaque kill (20 %)')
+    expect(text('team')).toContain('multiplié par 0,90 (note 0) à 1,10 (note 100)')
+  })
+
+  it('catégorie sans effet, mesure sans poids : la phrase le dit, la mesure n’est pas citée', () => {
+    const text = plain(teamRuleParagraphs({ ...opened, teamAmplitude: 0, teamAssistWeight: 0 }).join(' '))
+    expect(text).toContain('elle ne change pas le Power score')
+    expect(text).not.toContain('assistances')
   })
 })

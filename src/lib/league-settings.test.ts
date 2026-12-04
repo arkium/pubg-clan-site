@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { DEFAULT_LEAGUE_SETTINGS, type LeagueClan, type LeagueMatchRow, type LeagueSettings } from './clan-league'
+import { DEFAULT_LEAGUE_SETTINGS, PROPOSED_BOT_RULE, PROPOSED_TEAM_RULE, type LeagueClan, type LeagueMatchRow, type LeagueSettings } from './clan-league'
 import { leaguePreview, leagueSettingsChanges, mergeStoredLeagueSettings, sameLeagueSettings, validateLeagueSettings } from './league-settings'
 
 const copy = (): LeagueSettings => JSON.parse(JSON.stringify(DEFAULT_LEAGUE_SETTINGS)) as LeagueSettings
@@ -110,5 +110,64 @@ describe('leaguePreview', () => {
     // Placement moyen 5 points : 1 250 contre 500 dégâts, puis 625 contre 500.
     expect(preview.current.shares.placement).toBeCloseTo(1250 / 1750)
     expect(preview.draft.shares.placement).toBeCloseTo(625 / 1125)
+  })
+})
+
+describe('bots et esprit d’équipe', () => {
+  it('les valeurs proposées sont valides, ensemble ou séparément', () => {
+    expect(fieldsOf({ ...copy(), ...PROPOSED_BOT_RULE })).toEqual([])
+    expect(fieldsOf({ ...copy(), ...PROPOSED_TEAM_RULE })).toEqual([])
+    const both = validateLeagueSettings({ ...copy(), ...PROPOSED_BOT_RULE, ...PROPOSED_TEAM_RULE })
+    expect(both.ok && both.settings).toEqual({ ...DEFAULT_LEAGUE_SETTINGS, ...PROPOSED_BOT_RULE, ...PROPOSED_TEAM_RULE })
+  })
+
+  it('bornes : pourcentages de 0 à 100, effet de l’équipe de 0 à 30 %, interrupteur ouvert ou fermé', () => {
+    expect(fieldsOf({ ...copy(), botLowPercent: 101 })).toEqual(['botLowPercent'])
+    expect(fieldsOf({ ...copy(), botHighMin: 0 })).toEqual(['botHighMin'])
+    expect(fieldsOf({ ...copy(), teamAmplitude: 31 })).toEqual(['teamAmplitude'])
+    expect(fieldsOf({ ...copy(), teamSeatsWeight: 12.5 })).toEqual(['teamSeatsWeight'])
+    expect(fieldsOf({ ...copy(), teamEnabled: 'oui' })).toEqual(['teamEnabled'])
+  })
+
+  it('paliers de bots dans l’ordre, au moins un poids d’équipe', () => {
+    expect(fieldsOf({ ...copy(), botLowMin: 40, botHighMin: 40 })).toEqual(['botHighMin'])
+    expect(fieldsOf({ ...copy(), botLowPercent: 50, botHighPercent: 80 })).toEqual(['botHighPercent'])
+    expect(fieldsOf({ ...copy(), teamSeatsWeight: 0, teamReviveWeight: 0, teamAssistWeight: 0 })).toEqual(['teamSeatsWeight'])
+  })
+
+  it('réglages enregistrés avant cette règle : neutres, et le reste intact', () => {
+    const stored = copy() as Partial<LeagueSettings>
+    for (const key of ['botLowMin', 'botLowPercent', 'botHighMin', 'botHighPercent', 'teamEnabled', 'teamAmplitude', 'teamSeatsWeight', 'teamReviveWeight', 'teamAssistWeight'] as const) delete stored[key]
+    expect(mergeStoredLeagueSettings({ ...stored, placementWeight: 170 })).toEqual({ ...DEFAULT_LEAGUE_SETTINGS, placementWeight: 170 })
+  })
+
+  it('un groupe abîmé redevient neutre sans effacer les autres réglages', () => {
+    const merged = mergeStoredLeagueSettings({ ...copy(), placementWeight: 170, botLowMin: 60, botHighMin: 30, botHighPercent: 50, teamEnabled: true, teamAmplitude: 10, teamSeatsWeight: 0, teamReviveWeight: 0, teamAssistWeight: 0 })
+    expect(merged).toEqual({ ...DEFAULT_LEAGUE_SETTINGS, placementWeight: 170, teamEnabled: true, teamAmplitude: 10 })
+  })
+
+  it('changements lisibles', () => {
+    expect(leagueSettingsChanges(DEFAULT_LEAGUE_SETTINGS, { ...copy(), ...PROPOSED_BOT_RULE, ...PROPOSED_TEAM_RULE })).toEqual([
+      'part comptée au premier palier (%) : 100 → 60',
+      'part comptée au second palier (%) : 100 → 50',
+      'effet de la note d’équipe (± %) : 0 → 10',
+      'catégorie Équipe : ouverte',
+    ])
+    expect(leagueSettingsChanges({ ...copy(), teamEnabled: true }, copy())).toEqual(['catégorie Équipe : fermée'])
+  })
+
+  it('aperçu : parts du score calculées sur les parties réduites, rang avant / après', () => {
+    const clans: LeagueClan[] = ['Alpha', 'Bravo'].map((name, index) => ({ clanId: index + 1, name, tag: name.slice(0, 3), imageUrl: null }))
+    const rows: LeagueMatchRow[] = [1, 2].flatMap((clanId) =>
+      Array.from({ length: 6 }, (_, index) => ({
+        clanId, matchId: `b${clanId}-${index}`, createdAt: new Date(Date.UTC(2026, 10, 1, 18 + index)), placement: clanId === 1 ? 1 : 2, damage: 500, kills: 0, knocks: 0, bots: clanId === 1 ? 50 : 0,
+      }))
+    )
+    const preview = leaguePreview(rows, clans, null, 'official', 'week', DEFAULT_LEAGUE_SETTINGS, { ...copy(), ...PROPOSED_BOT_RULE })
+    const alpha = preview.rows.find((entry) => entry.name === 'Alpha')!
+    expect([alpha.current.rank, alpha.draft.rank]).toEqual([1, 2])
+    // Points comptés : (10 × 50 % + 6) / 2 = 5,5 ; dégâts comptés : (250 + 500) / 2 = 375.
+    expect(preview.draft.shares.placement).toBeCloseTo((5.5 * 250) / (5.5 * 250 + 375))
+    expect(preview.draft.league.avgDamage).toBe(500)
   })
 })

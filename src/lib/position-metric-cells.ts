@@ -178,10 +178,24 @@ const POSITION_METRIC_MATCH_SELECT = {
   },
 } satisfies Prisma.SquadMatchSelect
 
+/**
+ * Mises à terre subies par membre (`SquadMember.knocksTaken`, indice Équipe de la Ligue). Seuls les membres vus dans la
+ * télémétrie y figurent, à zéro s'ils n'ont jamais été à terre : un membre absent reste inconnu, jamais un faux zéro.
+ */
+export function knocksTakenByMember(rows: ReadonlyArray<Pick<PositionMetricCellRow, 'memberId' | 'metric' | 'eventCount'>>) {
+  const knocks = new Map<number, number>()
+  for (const row of rows) {
+    knocks.set(row.memberId, (knocks.get(row.memberId) ?? 0) + (row.metric === 'knockout_taken' ? row.eventCount : 0))
+  }
+  return knocks
+}
+
 export async function persistPositionMetricCellsForMatch(
   squadMatchId: string,
   snapshot: ParsedTelemetrySnapshot,
-  client: PrismaClient = prisma
+  client: PrismaClient = prisma,
+  /** `false` : les mises à terre de cette partie n'ont jamais été gardées (relecture d'un vieil instantané). */
+  knocksKnown = true
 ) {
   const match = await client.squadMatch.findUnique({
     where: { id: squadMatchId },
@@ -194,6 +208,15 @@ export async function persistPositionMetricCellsForMatch(
     await transaction.positionMetricCell.deleteMany({ where: { squadMatchId } })
     if (rows.length > 0) {
       await transaction.positionMetricCell.createMany({ data: rows })
+    }
+    if (!knocksKnown) return
+    // Une écriture par valeur (0, 1, 2…) : quelques mises à jour par partie, pas une par membre.
+    const membersByKnocks = new Map<number, number[]>()
+    for (const [memberId, knocks] of knocksTakenByMember(rows)) {
+      membersByKnocks.set(knocks, [...(membersByKnocks.get(knocks) ?? []), memberId])
+    }
+    for (const [knocksTaken, memberIds] of membersByKnocks) {
+      await transaction.squadMember.updateMany({ where: { squadMatchId, memberId: { in: memberIds } }, data: { knocksTaken } })
     }
   })
 
@@ -339,7 +362,8 @@ export async function backfillPositionMetricCells(input: {
     rowsWritten += await persistPositionMetricCellsForMatch(
       squadMatchId,
       parseStoredPositionSnapshot(snapshot),
-      client
+      client,
+      snapshot.knockoutSamples !== null || snapshot.knockoutSamplesGz !== null
     )
     matchesProcessed += 1
   }
